@@ -1,6 +1,6 @@
 # Reader Workbench · 阅读工作台
 
-**简体中文** · [English](README.en.md)　 |　 [运行最新版源码](#在-windows-上运行) · [下载 v0.5.1](https://github.com/LINYEANSHU/reader-workbench/releases/tag/v0.5.1) · [Windows CI](https://github.com/LINYEANSHU/reader-workbench/actions/workflows/ci.yml?query=branch%3Amain)
+**简体中文** · [English](README.en.md)　 |　 [下载 v0.5.2](https://github.com/LINYEANSHU/reader-workbench/releases/download/v0.5.2/reader-workbench-0.5.2.tgz) · [Windows 安装](#在-windows-上运行) · [Windows CI](https://github.com/LINYEANSHU/reader-workbench/actions/workflows/ci.yml?query=branch%3Amain)
 
 一个在 Windows 浏览器里并排读原文、问 AI、核对出处的工作台。读论文时，可以在主对话里梳理整节，再选中一个公式或截下一张图单独追问。点回答里的来源，就能回到对应的页、段落或图片区域。
 
@@ -11,9 +11,7 @@
 
 *v0.5.1 实机截图，自编示例文档和固定演示回答。* [查看完整工作台](assets/readme/workbench.zh-CN.png)
 
-## 最近更新
-
-以下修复已进入 `main` 源码。当前可下载的发行包是 **v0.5.1**，要使用这些修复，请从源码启动。
+## v0.5.2 更新
 
 | 阅读时 | 现在的表现 |
 | --- | --- |
@@ -22,11 +20,25 @@
 | 回查公式、代码或插图 | 跨空行的代码块和独立公式保留原文位置。跳转到带区域坐标的图片引用时，会高亮对应位置。 |
 | 截图或连续提问 | 支持在 5K 或双 4K 画面上取景后裁剪。上一条请求自动重放时，新输入的草稿和附件会保留。 |
 
-文档预读也会按模型实际可接收的输入量拆分批次。工作区扫描遵守 `.readerignore`，并排除凭据类文件与生成目录。[本次修复](https://github.com/LINYEANSHU/reader-workbench/commit/b5db9add386247d6ab9ed96f34dbfe02e4d44afe) · [已发布版本记录](CHANGELOG.md)
+文档预读也会按模型实际可接收的输入量拆分批次。工作区扫描遵守 `.readerignore`，并排除凭据类文件与生成目录。[v0.5.2 发行说明](https://github.com/LINYEANSHU/reader-workbench/releases/tag/v0.5.2) · [完整更新记录](CHANGELOG.md)
 
 ## 在 Windows 上运行
 
-准备 **Node.js 24+** 和 **Git**，在 PowerShell 中运行以下命令。主要验证环境为 Windows x64。
+在 **Windows x64** 上安装 **Node.js 24+**，将 [v0.5.2 安装包](https://github.com/LINYEANSHU/reader-workbench/releases/download/v0.5.2/reader-workbench-0.5.2.tgz) 和 [SHA-256 校验文件](https://github.com/LINYEANSHU/reader-workbench/releases/download/v0.5.2/SHA256SUMS.txt) 下载到同一目录。在该目录打开 PowerShell，校验通过后安装并启动。
+
+```powershell
+$hash = (Get-FileHash .\reader-workbench-0.5.2.tgz -Algorithm SHA256).Hash
+if ($hash -ne ((Get-Content .\SHA256SUMS.txt -Raw).Trim() -split '\s+')[0]) { throw 'SHA-256 mismatch' }
+npm install --global .\reader-workbench-0.5.2.tgz
+reader-workbench web
+```
+
+浏览器会打开本地工作台，默认地址为 `http://127.0.0.1:4317`。Office 原版页面预览需要另装 LibreOffice。[安装与依赖检查](docs/installation.md)
+
+<details>
+<summary>从源码运行</summary>
+
+安装 Git 后，在 PowerShell 中运行以下命令。
 
 ```powershell
 git clone https://github.com/LINYEANSHU/reader-workbench.git
@@ -36,18 +48,7 @@ npm run build
 npm start
 ```
 
-浏览器会打开本地工作台，默认地址为 `http://127.0.0.1:4317`。以后可双击 `Start-Reader.cmd` 启动。Office 原版页面预览需要另装 LibreOffice。[安装与依赖检查](docs/installation.md)
-
-<details>
-<summary>安装已发布的 v0.5.1 压缩包</summary>
-
-从 [GitHub Release](https://github.com/LINYEANSHU/reader-workbench/releases/tag/v0.5.1) 下载 `reader-workbench-0.5.1.tgz` 和 `SHA256SUMS.txt`。在下载目录核对 SHA-256，再安装并启动。
-
-```powershell
-Get-FileHash .\reader-workbench-0.5.1.tgz -Algorithm SHA256
-npm install --global .\reader-workbench-0.5.1.tgz
-reader-workbench web
-```
+完成首次构建后，可双击 `Start-Reader.cmd` 启动。
 
 </details>
 

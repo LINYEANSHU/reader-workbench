@@ -2,10 +2,12 @@
 
 当前维护平台为 Windows，主要验证环境为 Windows x64；macOS/Linux 已停止维护、构建和发布。需要 Node.js 24 或更新版本，默认仅监听 `127.0.0.1:4317`。
 
-发行包安装后，日常使用一条命令：
+从 [v0.5.2 正式版](https://github.com/LINYEANSHU/reader-workbench/releases/tag/v0.5.2) 下载 `reader-workbench-0.5.2.tgz` 和 `SHA256SUMS.txt`。在下载目录打开 PowerShell，核对 SHA-256 后安装。
 
-```sh
-npm install --global /path/to/reader-workbench-0.5.1.tgz
+```powershell
+$hash = (Get-FileHash .\reader-workbench-0.5.2.tgz -Algorithm SHA256).Hash
+if ($hash -ne ((Get-Content .\SHA256SUMS.txt -Raw).Trim() -split '\s+')[0]) { throw 'SHA-256 mismatch' }
+npm install --global .\reader-workbench-0.5.2.tgz
 reader-workbench web
 ```
 

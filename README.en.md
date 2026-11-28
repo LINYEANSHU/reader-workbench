@@ -1,6 +1,6 @@
 # Reader Workbench
 
-[简体中文](README.md) · **English**　 |　 [Run the latest source](#run-on-windows) · [Download v0.5.1](https://github.com/LINYEANSHU/reader-workbench/releases/tag/v0.5.1) · [Windows CI](https://github.com/LINYEANSHU/reader-workbench/actions/workflows/ci.yml?query=branch%3Amain)
+[简体中文](README.md) · **English**　 |　 [Download v0.5.2](https://github.com/LINYEANSHU/reader-workbench/releases/download/v0.5.2/reader-workbench-0.5.2.tgz) · [Install on Windows](#run-on-windows) · [Windows CI](https://github.com/LINYEANSHU/reader-workbench/actions/workflows/ci.yml?query=branch%3Amain)
 
 Read a paper, ask a question and check the source side by side in a browser on Windows. Use the main chat to work through a section, then select an equation or capture a figure for a separate follow-up. A source link takes you back to the page, passage or image region behind the answer.
 
@@ -11,9 +11,7 @@ Read a paper, ask a question and check the source side by side in a browser on W
 
 *Captured in v0.5.1 using a sample document and fixed demo responses.* [View the full workbench](assets/readme/workbench.en.png)
 
-## Recent changes
-
-These fixes are on `main`. The downloadable release is **v0.5.1**. Build from source to use the changes below.
+## What's new in v0.5.2
 
 | When you… | What changed |
 | --- | --- |
@@ -22,11 +20,25 @@ These fixes are on `main`. The downloadable release is **v0.5.1**. Build from so
 | Follow a reference | Fenced code with blank lines and display equations keep their source positions. A citation to an image region highlights the referenced area. |
 | Capture a figure or start the next question | Crop from a 5K or dual-4K capture. A replayed submission preserves the draft and attachments you entered afterward. |
 
-Pre-reading also splits batches to fit the model's effective input limit. Workspace scans honor `.readerignore` and exclude credential files and output directories. [Fixes in this update](https://github.com/LINYEANSHU/reader-workbench/commit/b5db9add386247d6ab9ed96f34dbfe02e4d44afe) · [Release history](CHANGELOG.md)
+Pre-reading also splits batches to fit the model's effective input limit. Workspace scans honor `.readerignore` and exclude credential files and output directories. [v0.5.2 release notes](https://github.com/LINYEANSHU/reader-workbench/releases/tag/v0.5.2) · [Full changelog](CHANGELOG.md)
 
 ## Run on Windows
 
-Install **Node.js 24+** and **Git**, then run the following in PowerShell. Windows x64 is the primary validation platform.
+On **Windows x64**, install **Node.js 24+** and download the [v0.5.2 package](https://github.com/LINYEANSHU/reader-workbench/releases/download/v0.5.2/reader-workbench-0.5.2.tgz) and its [SHA-256 checksum](https://github.com/LINYEANSHU/reader-workbench/releases/download/v0.5.2/SHA256SUMS.txt) to the same folder. Open PowerShell there to verify the file, install it and start the workbench.
+
+```powershell
+$hash = (Get-FileHash .\reader-workbench-0.5.2.tgz -Algorithm SHA256).Hash
+if ($hash -ne ((Get-Content .\SHA256SUMS.txt -Raw).Trim() -split '\s+')[0]) { throw 'SHA-256 mismatch' }
+npm install --global .\reader-workbench-0.5.2.tgz
+reader-workbench web
+```
+
+The workbench opens in your browser at `http://127.0.0.1:4317` by default. Original-page Office previews require a separate LibreOffice installation. [Installation and dependency checks](docs/installation.md)
+
+<details>
+<summary>Run from source</summary>
+
+Install Git, then run these commands in PowerShell.
 
 ```powershell
 git clone https://github.com/LINYEANSHU/reader-workbench.git
@@ -36,18 +48,7 @@ npm run build
 npm start
 ```
 
-The workbench opens in your browser at `http://127.0.0.1:4317` by default. For later sessions, double-click `Start-Reader.cmd`. Original-page Office previews require a separate LibreOffice installation. [Installation and dependency checks](docs/installation.md)
-
-<details>
-<summary>Install the published v0.5.1 package</summary>
-
-Download `reader-workbench-0.5.1.tgz` and `SHA256SUMS.txt` from the [GitHub release](https://github.com/LINYEANSHU/reader-workbench/releases/tag/v0.5.1). In the download folder, compare the hash with the checksum file before installing.
-
-```powershell
-Get-FileHash .\reader-workbench-0.5.1.tgz -Algorithm SHA256
-npm install --global .\reader-workbench-0.5.1.tgz
-reader-workbench web
-```
+After the first build, you can double-click `Start-Reader.cmd` for later sessions.
 
 </details>
 

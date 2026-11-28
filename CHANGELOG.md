@@ -2,6 +2,22 @@
 
 版本使用 `主版本.次版本.修订版本`，每次发布记录实际变化、验证和未测范围。
 
+## 0.5.2 — 2026-11-28
+
+### 中文
+
+- Markdown 译文保留代码块换行、列表标记和裸链接，纯文本另存为 `.txt`。翻译 PDF 或课件时，纯图页会保留原页并提示，其他页面继续处理。
+- 修复 Markdown 代码块、独立公式和插图引用的原文定位。支持 5K 和双 4K 屏幕截图裁剪；自动重放上一条请求时会保留之后输入的草稿和附件。
+- 文档预读和历史摘要按模型实际接收的输入量拆分。工具调用跨轮回答时保留段落，独立追问能复用主对话摘要并按时间顺序读取历史。
+- 工作区读取遵守 `.readerignore` 并过滤凭据与输出目录。加强本地 API、MCP 和文档预览的访问检查，限制在本机回环地址启动服务，并为 PPTX 备注解压和大图解码设定资源上限。
+
+### English
+
+- Markdown translations preserve fenced code, list markers and bare URLs. Plain-text translations save as `.txt`. Translating a PDF or slide deck keeps image-only pages with a warning and continues with the remaining pages.
+- Fixed source navigation for Markdown code blocks, display equations and image regions. Screen capture supports cropping 5K and dual-4K frames. Replaying an earlier submission preserves newer drafts and attachments.
+- Document pre-reading and history summaries adapt to the model's effective input limit. Replies keep paragraph breaks between tool rounds, and follow-ups reuse the main chat's summary while preserving the order of messages.
+- Workspace reads honor `.readerignore` and filter out credentials and output directories. Access checks cover the local API, MCP and document previews. The server binds to loopback addresses, and resource limits protect PPTX notes extraction and large-image decoding.
+
 ## 0.5.1 — 2026-11-12
 
 - 修复 Windows CI 中已失效的 LibreOffice 下载地址，改用官方固定版本归档，继续校验原有 SHA-256；全部 Windows 检查仍为必需项。
