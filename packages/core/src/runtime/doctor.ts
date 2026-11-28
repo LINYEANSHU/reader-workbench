@@ -1,11 +1,22 @@
 import { access } from 'node:fs/promises';
 import { delimiter,join } from 'node:path';
+import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { DoctorReport,RuntimeConfig } from '../../../contracts/src/runtime.js';
 import {createRequire} from 'node:module';
 import {SpeechAssets,SENSEVOICE_ASSETS} from '../speech/assets.js';
 const execute=promisify(execFile);
+export function redactHomePath(value:string):string{
+  const home=homedir();
+  if(!home)return value;
+  const trimmed=home.replace(/[\\/]+$/,'');
+  const lowerValue=process.platform==='win32'?value.toLowerCase():value;
+  const lowerHome=process.platform==='win32'?trimmed.toLowerCase():trimmed;
+  if(lowerValue===lowerHome)return '~';
+  if(lowerValue.startsWith(lowerHome+'\\')||lowerValue.startsWith(lowerHome+'/'))return '~'+value.slice(trimmed.length);
+  return value;
+}
 export async function findLibreOffice():Promise<string|undefined>{
   if(process.env.READER_LIBREOFFICE){try{await access(process.env.READER_LIBREOFFICE);return process.env.READER_LIBREOFFICE;}catch{return undefined;}}
   const names=process.platform==='win32'?['soffice.com','soffice.exe']:['soffice','libreoffice'];

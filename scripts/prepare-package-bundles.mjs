@@ -21,10 +21,11 @@
 import {access, mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {dirname, isAbsolute, join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 const MANIFEST = 'package.json';
 const BACKUP = join('.reader-runtime', 'package-json-before-pack.json');
-const BUNDLES = [
+export const BUNDLES = [
   // Preserve the patched glob/minimatch tree in file: tarball installs too.
   '@fastify/static',
   '@types/debug',
@@ -122,7 +123,14 @@ const BUNDLES = [
 // testable against an isolated fixture without touching the real manifest.
 const directoryArgument = () => {
   const index = process.argv.indexOf('--directory');
-  return index === -1 ? undefined : process.argv[index + 1];
+  if (index === -1) {
+    return undefined;
+  }
+  const value = process.argv[index + 1];
+  if (!value || value.startsWith('--')) {
+    throw error('--directory requires a path argument');
+  }
+  return value;
 };
 const error = message => new Error(message);
 
@@ -137,8 +145,13 @@ const exists = async path => {
 
 const writeAtomic = async (path, text) => {
   const temporary = `${path}.prepack-tmp`;
-  await writeFile(temporary, text, 'utf8');
-  await rename(temporary, path);
+  try {
+    await writeFile(temporary, text, 'utf8');
+    await rename(temporary, path);
+  } catch (cause) {
+    await rm(temporary, {force: true}).catch(() => {});
+    throw cause;
+  }
 };
 
 const createWorkspace = directory => {
@@ -185,6 +198,7 @@ const restore = async paths => {
     }
   }
   await writeAtomic(paths.manifest, backup);
+  await rm(`${paths.manifest}.prepack-tmp`, {force: true});
   await rm(paths.expected, {force: true});
   await rm(paths.backup, {force: true});
   return true;
@@ -209,22 +223,24 @@ const inject = async paths => {
   }
   const target = injectedText(source);
   await mkdir(dirname(paths.backup), {recursive: true});
-  await writeFile(paths.backup, source, 'utf8');
-  await writeFile(paths.expected, target, 'utf8');
+  await writeAtomic(paths.backup, source);
+  await writeAtomic(paths.expected, target);
   await writeAtomic(paths.manifest, target);
 };
 
-try {
-  const mode = process.argv[2];
-  const paths = createWorkspace(directoryArgument());
-  if (mode === 'inject') {
-    await inject(paths);
-  } else if (mode === 'restore') {
-    await restore(paths);
-  } else {
-    throw error('usage: prepare-package-bundles.mjs <inject|restore> [--directory <dir>]');
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const mode = process.argv[2];
+    const paths = createWorkspace(directoryArgument());
+    if (mode === 'inject') {
+      await inject(paths);
+    } else if (mode === 'restore') {
+      await restore(paths);
+    } else {
+      throw error('usage: prepare-package-bundles.mjs <inject|restore> [--directory <dir>]');
+    }
+  } catch (problem) {
+    console.error(`[prepare-package-bundles] ${problem instanceof Error ? problem.message : String(problem)}`);
+    process.exitCode = 1;
   }
-} catch (problem) {
-  console.error(`[prepare-package-bundles] ${problem instanceof Error ? problem.message : String(problem)}`);
-  process.exitCode = 1;
 }

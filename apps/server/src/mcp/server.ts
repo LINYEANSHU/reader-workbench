@@ -11,6 +11,7 @@ import type {SessionService} from '../../../../packages/core/src/sessions/servic
 import type {RunService} from '../../../../packages/core/src/runs/service.js';
 import type {ArtifactService} from '../../../../packages/core/src/artifacts/service.js';
 import type {PluginManager} from '../../../../packages/core/src/plugins/manager.js';
+import {isSensitiveWorkspaceFile,isWorkspacePathIgnored} from '../../../../packages/core/src/knowledge/discovery.js';
 import {registerReaderResources} from './resources.js';
 export interface ReaderServices{workspaces:WorkspaceService;documents:DocumentService;sessions:SessionService;runs:RunService;artifacts:ArtifactService;plugins:PluginManager}
 interface Definition{description:string;schema:z.ZodObject;readOnly:boolean}
@@ -48,7 +49,11 @@ export async function invokeReaderOperation(services:ReaderServices,actor:Actor,
   case 'list_workspaces':return{workspaces:await services.workspaces.listRecent(actor)};
   case 'select_workspace':return{...await services.workspaces.select(input.root as string,actor)};
   case 'list_workspace_files':return{files:await services.workspaces.listFiles(workspaceId,input.relativePath as string)};
-  case 'open_document':return{...await services.documents.open(workspaceId,input.relativePath as string,signal)};
+  case 'open_document':{
+   const workspace=await services.workspaces.get(workspaceId),relativePath=input.relativePath as string;
+   if(isSensitiveWorkspaceFile(relativePath)||await isWorkspacePathIgnored(workspace.root,relativePath,false))throw new ReaderError('PATH_OUTSIDE_WORKSPACE','该文件受敏感文件规则或 .readerignore 保护，无法打开',403);
+   return{...await services.documents.open(workspaceId,relativePath,signal)};
+  }
   case 'read_document_page':{const {imagePath,...page}=await services.documents.readPage(input as unknown as DocumentRef,input.page as number);return{...page,hasImage:Boolean(imagePath)};}
   case 'search_document':return{hits:await services.documents.search(input as unknown as DocumentRef,input.query as string,input.limit as number)};
   case 'create_reading_session':{

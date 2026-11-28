@@ -1,4 +1,6 @@
 import type {DatabaseSync} from 'node:sqlite';
+import {lstat,rm} from 'node:fs/promises';
+import {dirname,join} from 'node:path';
 import type {WorkspaceStore,DocumentStorePort,SessionStorePort,RunStorePort,AttachmentStorePort} from '../../../contracts/src/storage.js';
 import type {RunRecord,RunEvent} from '../../../contracts/src/runs.js';
 import type {WorkspaceId,SessionId,RunScope,RunId} from '../../../contracts/src/ids.js';
@@ -95,10 +97,30 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
       if(session.callerId!==actor.callerId)throw new ReaderError('TOOL_SCOPE_DENIED','会话调用者不匹配',403);
       if([...this.scopes.values()].some(entry=>entry.scope.sessionId===id))throw new ReaderError('SESSION_BUSY','请先取消或等待当前临时运行',409);
       this.transaction(()=>{
+        const activeRun=this.database.prepare("SELECT 1 FROM runs WHERE session_id=? AND json_extract(data,'$.status') IN ('queued','running') LIMIT 1").get(id);
+        if(activeRun)throw new ReaderError('SESSION_BUSY','请先取消或等待当前临时运行',409);
+        const runIds=(this.database.prepare('SELECT id FROM runs WHERE session_id=?').all(id) as {id:string}[]).map(row=>row.id);
         session.epoch=(session.epoch??0)+1;session.revision++;
         this.database.prepare('UPDATE sessions SET data=? WHERE id=?').run(JSON.stringify(session),id);
-        this.database.prepare('DELETE FROM session_summaries WHERE session_id=?').run(id);this.database.prepare('DELETE FROM session_tool_state WHERE session_id=?').run(id);
+        this.database.prepare('DELETE FROM session_summaries WHERE session_id=?').run(id);
+        this.database.prepare('DELETE FROM session_tool_state WHERE session_id=?').run(id);
+        this.database.prepare('DELETE FROM session_turns WHERE session_id=?').run(id);
+        this.database.prepare('DELETE FROM run_events WHERE run_id IN (SELECT id FROM runs WHERE session_id=?)').run(id);
+        this.database.prepare('DELETE FROM run_contexts WHERE run_id IN (SELECT id FROM runs WHERE session_id=?)').run(id);
+        for(const runId of runIds)this.database.prepare("DELETE FROM records WHERE domain='tool-executions' AND id>=? AND id<?").run(runId+':',runId+';');
+        this.database.prepare('DELETE FROM runs WHERE session_id=?').run(id);
+        this.database.prepare("DELETE FROM records WHERE domain='attachments' AND json_extract(data,'$.sessionId')=?").run(id);
       });
+      if(/^[a-zA-Z0-9_-]+$/.test(id)){
+        const attachmentsRoot=join(this.internalDir,'attachments'),target=join(attachmentsRoot,id);
+        try{
+          const parentInfo=await lstat(attachmentsRoot);
+          if(!parentInfo.isSymbolicLink()){
+            const targetInfo=await lstat(target);
+            if(!targetInfo.isSymbolicLink())await rm(target,{recursive:true,force:true});
+          }
+        }catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+      }
     }
   };
   readonly documents:DocumentStorePort={
@@ -178,8 +200,8 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
   };
   readonly attachments:AttachmentStorePort={get:async id=>this.getRecord<Attachment>('attachments',id),save:async record=>{this.checkWorkspace(record.workspaceId);this.putRecord('attachments',record.id,record);},list:async sessionId=>this.listRecords<Attachment>('attachments').filter(record=>record.sessionId===sessionId)};
   private checkWorkspace(workspaceId:WorkspaceId){if(workspaceId!==this.workspaceId)throw new Error('Workspace mismatch');}
-  private database:DatabaseSync;private closed=false;
-  constructor(readonly workspaceId:WorkspaceId,file:string){this.database=openDatabase(file);const identity=this.getRecord<{workspaceId:WorkspaceId}>('workspace','identity');if(identity&&identity.workspaceId!==workspaceId){this.database.close();throw new ReaderError('WORKSPACE_STORAGE_MISMATCH','内部存储属于其他工作区，原记录已保留');}if(!identity)this.putRecord('workspace','identity',{workspaceId});}
+  private database:DatabaseSync;private internalDir:string;private closed=false;
+  constructor(readonly workspaceId:WorkspaceId,file:string){this.internalDir=dirname(file);this.database=openDatabase(file);const identity=this.getRecord<{workspaceId:WorkspaceId}>('workspace','identity');if(identity&&identity.workspaceId!==workspaceId){this.database.close();throw new ReaderError('WORKSPACE_STORAGE_MISMATCH','内部存储属于其他工作区，原记录已保留');}if(!identity)this.putRecord('workspace','identity',{workspaceId});}
   async saveUiState(clientId:string,state:UiState){
     this.database.prepare('INSERT INTO ui_state(client_id,data) VALUES(?,?) ON CONFLICT(client_id) DO UPDATE SET data=excluded.data').run(clientId,JSON.stringify(state));
   }
@@ -212,6 +234,6 @@ export class SqliteWorkspaceStore implements WorkspaceStore {
     if(!rows.length)rows=this.database.prepare('SELECT text,anchor FROM document_index WHERE document_id=? AND version=?').all(ref.documentId,ref.version) as {text:string;anchor:string}[];
     return rows.map(row=>({text:row.text,anchor:JSON.parse(row.anchor),score:memorySearchScore(row.text,query)})).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score).slice(0,Math.max(1,Math.min(limit,100)));
   }
-  transaction<T>(callback:()=>T):T{this.database.exec('BEGIN IMMEDIATE');try{const result=callback();this.database.exec('COMMIT');return result;}catch(error){this.database.exec('ROLLBACK');throw error;}}
+  transaction<T>(callback:()=>T):T{this.database.exec('BEGIN IMMEDIATE');try{const result=callback();this.database.exec('COMMIT');return result;}catch(error){try{this.database.exec('ROLLBACK');}catch{}throw error;}}
   async close(){if(!this.closed){this.database.close();this.closed=true;}}
 }

@@ -33,7 +33,7 @@ it('renders pages of the stored PDF only from its own document version cache',as
  // A tampered cache directory is ignored: renders land in the cache derived for this document version.
  await tamper(saved=>{delete saved.parsed!.pages[0]!.imagePath;saved.cacheDir=outside;});
  const rendered=await documents.readPage(document,1,signal());
- expect(dirname(rendered.imagePath!)).toBe(dirname((await store.documents.get(document))!.path));
+ expect(dirname(rendered.imagePath!)).toBe(dirname((await documents.content(document)).path));
  expect(await readdir(outside)).toEqual(['private.pdf']);
  await expect(documents.content(document,true)).resolves.toMatchObject({mime:'application/pdf'});
 });

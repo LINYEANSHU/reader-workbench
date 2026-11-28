@@ -47,8 +47,40 @@ export function ChatPane({controls,kind,workspaceId,sessionId,document,state,upd
   }catch(error){if(!controller.signal.aborted&&active.current)setError(message(error)+'；刷新页面可重新连接，问题不会重复提交。');}
  },[workspaceId,reload,forgetRun,onArtifact]);
  const observeRef=useRef(observe);observeRef.current=observe;
- useEffect(()=>{active.current=true;(async()=>{await reload();const id=state.activeRuns[sessionId];if(id){const record=await api.run(workspaceId,id) as RunRecord;if(['queued','running'].includes(record.status))void observeRef.current(id,record.request.question,record.request.selection,record.request.providerId);else{forgetRun(id);if(record.status!=='completed'&&active.current)setLive({id,providerId:record.request.providerId,question:record.request.question,text:record.partialText??'',status:record.status,error:record.error?.message,anchors:[],artifacts:[]});}}})().catch(error=>setError(errorText(error)));return()=>{active.current=false;observer.current?.abort();};},[workspaceId,sessionId,reload,forgetRun]);
- const trackedRun=state.activeRuns[sessionId];useEffect(()=>{if(trackedRun&&observed.current!==trackedRun)void api.run(workspaceId,trackedRun).then(record=>{if(active.current&&observed.current!==trackedRun&&record.kind==='agent')void observeRef.current(trackedRun,record.request.question,record.request.selection,record.request.providerId);}).catch(error=>{if(active.current)setError(errorText(error));});},[trackedRun,workspaceId]);
+ const activeRunIdRef=useRef(state.activeRuns[sessionId]);activeRunIdRef.current=state.activeRuns[sessionId];
+ useEffect(()=>{
+  active.current=true;
+  const id=activeRunIdRef.current;
+  if(id)observed.current=id;
+  (async()=>{
+   await reload();
+   if(!active.current)return;
+   if(id){
+    const record=await api.run(workspaceId,id) as RunRecord;
+    if(!active.current)return;
+    if(['queued','running'].includes(record.status))void observeRef.current(id,record.request.question,record.request.selection,record.request.providerId);
+    else{
+     forgetRun(id);
+     if(record.status!=='completed'&&active.current)setLive({id,providerId:record.request.providerId,question:record.request.question,text:record.partialText??'',status:record.status,error:record.error?.message,anchors:[],artifacts:[]});
+    }
+   }
+  })().catch(error=>{if(observed.current===id)observed.current=null;if(active.current)setError(errorText(error));});
+  return()=>{active.current=false;observed.current=null;observer.current?.abort();};
+ },[workspaceId,sessionId,reload,forgetRun]);
+ const trackedRun=state.activeRuns[sessionId];
+ useEffect(()=>{
+  if(!trackedRun||observed.current===trackedRun)return;
+  observed.current=trackedRun;
+  void api.run(workspaceId,trackedRun).then(record=>{
+   if(!active.current||observed.current!==trackedRun||record.kind!=='agent')return;
+   if(['queued','running'].includes(record.status))void observeRef.current(trackedRun,record.request.question,record.request.selection,record.request.providerId);
+   else{
+    forgetRun(trackedRun);
+    void reload().catch(()=>{});
+    if(record.status!=='completed'&&active.current)setLive({id:trackedRun,providerId:record.request.providerId,question:record.request.question,text:record.partialText??'',status:record.status,error:record.error?.message,anchors:[],artifacts:[]});
+   }
+  }).catch(error=>{if(observed.current===trackedRun)observed.current=null;if(active.current)setError(errorText(error));});
+ },[trackedRun,workspaceId,forgetRun,reload]);
  const openSource=async(anchor:SourceAnchor)=>{try{await openReference(anchor);}catch(error){setError(errorText(error));}};
  const submit=async()=>{setError('');try{const pending=state.submissions[sessionId],selected=state.selections[sessionId],references=[...new Map([...(document?[document]:[]),...(selected?.anchors??[]),...(state.attachments[sessionId]??[]).flatMap(item=>item.anchors)].map(ref=>[ref.documentId+':'+ref.version,{workspaceId:ref.workspaceId,documentId:ref.documentId,version:ref.version}])).values()];const submitted=await submitRequest(pending?.request??{workspaceId,sessionId,question:draft,documents:references,...(selected?{selection:selected}:{}),attachmentIds:(state.attachments[sessionId]??[]).map(item=>item.id),providerId:provider,allowArtifactWrites:kind==='main'||Boolean(state.artifactWrites[sessionId]),...(effort?{reasoningEffort:effort}:{})});nearBottom.current=true;void observe(submitted.runId,submitted.request.question,submitted.request.selection,submitted.request.providerId);}catch(error){setError(errorText(error));}};
  const cancel=async()=>{if(live)try{await api.cancel(workspaceId,live.id);}catch(error){setError(errorText(error));}};

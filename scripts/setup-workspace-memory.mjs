@@ -16,7 +16,8 @@ const requirements=join(repository,'plugins/workspace-memory/requirements.txt');
 if(uv)await run('uv',['pip','install','--python',python,'-r',requirements]);else await run(python,['-I','-m','pip','install','-r',requirements]);
 await run(python,['-I','-u',join(repository,'plugins/workspace-memory/worker.py'),join(runtime,'setup'),'--prepare'],{...process.env,READER_COGNEE_MODEL_CACHE:models});
 await access(join(models,'ready.json'));const agentDir=join(config,'agent');await mkdir(agentDir,{recursive:true,mode:0o700});
-const protectWindows=async(target,directory=false)=>{if(process.platform!=='win32')return;const whoami=spawnSync('whoami.exe',['/user','/fo','csv','/nh'],{windowsHide:true,encoding:'utf8'});const sid=whoami.stdout?.match(/\bS-1-\d+(?:-\d+)+\b/)?.[0];const principal=sid?'*'+sid:(process.env.USERDOMAIN?process.env.USERDOMAIN+'\\':'')+userInfo().username;await run('icacls.exe',[target,'/inheritance:r','/grant:r',principal+':'+(directory?'(OI)(CI)F':'F')]);};
+const system32=name=>join(process.env.SystemRoot||'C:\\Windows','System32',name);
+const protectWindows=async(target,directory=false)=>{if(process.platform!=='win32')return;const whoami=spawnSync(system32('whoami.exe'),['/user','/fo','csv','/nh'],{windowsHide:true,encoding:'utf8'});const sid=whoami.stdout?.match(/\bS-1-\d+(?:-\d+)+\b/)?.[0];const principal=sid?'*'+sid:(process.env.USERDOMAIN?process.env.USERDOMAIN+'\\':'')+userInfo().username;await run(system32('icacls.exe'),[target,'/inheritance:r','/grant:r',principal+':'+(directory?'(OI)(CI)F':'F')]);};
 await protectWindows(agentDir,true);
 const destination=join(agentDir,'workspace-memory.json'),temporary=destination+'.'+randomUUID()+'.tmp';
 try{await writeFile(temporary,JSON.stringify({pythonPath:python,modelCache:models},null,2)+'\n',{mode:0o600,flag:'wx'});await protectWindows(temporary,false);await rename(temporary,destination);}finally{await rm(temporary,{force:true}).catch(()=>{});}

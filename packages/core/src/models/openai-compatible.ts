@@ -27,13 +27,37 @@ export function completionUrl(baseUrl:string):string{
  if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)throw new ReaderError('MODEL_URL_INVALID','模型地址必须为没有凭据和查询参数的 HTTP/HTTPS 地址');
  const path=url.pathname.replace(/\/+$/,'');url.pathname=path.endsWith('/chat/completions')?path:path+'/chat/completions';return url.toString();
 }
+export function modelProviderIdentity(settings:ModelSettings):string{
+ const capabilities=inputOnlyCapabilities(settings.capabilities),endpoint=completionUrl(settings.baseUrl),imageLimits=resolveImageLimits(settings);
+ return createHash('sha256').update(JSON.stringify([endpoint,settings.model,capabilities,imageLimits,settings.reasoningFormat])).digest('hex');
+}
+function sanitizeMessagesForNoTools(messages:ModelRequest['messages']):ModelRequest['messages']{
+ const output:ModelRequest['messages']=[];
+ for(const raw of messages){
+  if(raw.role==='tool'){
+   const text=typeof raw.content==='string'?raw.content:JSON.stringify(raw.content);
+   output.push({role:'user',content:'[历史工具输出'+(raw.tool_call_id?' '+raw.tool_call_id:'')+']\n'+text});
+   continue;
+  }
+  if(raw.role==='assistant'&&raw.tool_calls?.length){
+   const {tool_calls,...rest}=raw;
+   const callsText=tool_calls.map(call=>call.function.name+'('+call.function.arguments+')').join(', ');
+   const base=typeof rest.content==='string'?rest.content:'';
+   const note='[历史工具调用：'+callsText+']';
+   output.push({...rest,content:base?base+'\n'+note:note});
+   continue;
+  }
+  output.push(raw);
+ }
+ return output;
+}
 export class OpenAICompatibleProvider implements ModelProvider{
  readonly identity:string;readonly imageLimits:import('../../../contracts/src/models.js').ModelImageLimits;
  private effectiveCapabilities:ModelCapabilities;get capabilities(){return this.effectiveCapabilities;}contextWindowSource='application' as const;
  readonly ocrToolId?:string;private settings:ModelSettings;private key:Promise<string>;private endpoint:string;
  constructor(settings:ModelSettings,credentials:CredentialStore,private onUsage?:(report:ModelUsageRequest,startedAt:string)=>Promise<void>){
   this.settings=structuredClone(settings);this.effectiveCapabilities=Object.freeze(inputOnlyCapabilities(settings.capabilities));this.ocrToolId=settings.ocrToolId;this.endpoint=completionUrl(settings.baseUrl);
-  this.imageLimits=resolveImageLimits(settings);this.identity=createHash('sha256').update(JSON.stringify([this.endpoint,settings.model,this.capabilities,this.imageLimits,settings.reasoningFormat])).digest('hex');
+  this.imageLimits=resolveImageLimits(settings);this.identity=modelProviderIdentity(settings);
   this.key=credentials.getSecret(settings.credentialRef);void this.key.catch(()=>{});
  }
  async resolveCapabilities(signal:AbortSignal):Promise<void>{signal.throwIfAborted();}
@@ -58,7 +82,8 @@ export class OpenAICompatibleProvider implements ModelProvider{
   if(effort!==undefined&&!capabilities.reasoningEfforts?.includes(effort))throw new ReaderError('REASONING_UNSUPPORTED','所选模型不支持此思考档位');
   if(messageTokens(request.messages,this.imageLimits.imageTokens)+estimateTokens(JSON.stringify(request.tools))+64>capabilities.contextWindow)throw new ReaderError('CONTEXT_LIMIT','本次输入超过 1,000,000 token，请减少文档或上下文');
   const key=await this.key;signal.throwIfAborted();
-  const body:Record<string,unknown>={model:settings.model,messages:structuredClone(request.messages),stream:true,stream_options:{include_usage:true}};
+  const outboundMessages=!capabilities.tools||!request.tools.length?sanitizeMessagesForNoTools(structuredClone(request.messages)):structuredClone(request.messages);
+  const body:Record<string,unknown>={model:settings.model,messages:outboundMessages,stream:true,stream_options:{include_usage:true}};
   if(request.tools.length)body.tools=structuredClone(request.tools);
   if(request.tools.length&&request.toolChoice)body.tool_choice=request.toolChoice;
   if(effort!==undefined){body.reasoning_effort=effort;if(settings.reasoningFormat==='deepseek')body.thinking={type:effort==='none'?'disabled':'enabled'};}
@@ -77,6 +102,11 @@ export class OpenAICompatibleProvider implements ModelProvider{
    let code='',message='';try{const text=await readBoundedText(response,64*1024);try{const error=(JSON.parse(text) as {error?:{code?:unknown;message?:unknown}}).error;code=typeof error?.code==='string'?error.code:'';message=typeof error?.message==='string'?error.message:'';}catch{message=text;}}catch{}
    if(response.status===401||response.status===403)throw new ReaderError('MODEL_AUTHENTICATION_FAILED','模型 API 凭据无效或无权限',401);
    if(response.status===429)throw new ReaderError('MODEL_RATE_LIMIT','模型 API 请求过于频繁或额度不足，请稍后重试',429,true);
+   if(response.status===413){
+    if(images.length>0)throw new ReaderError('IMAGE_CONTEXT_LIMIT','请求中的图像体积超过服务端限制，请减少图像或缩小截图',413);
+    if(isContextOverflow(0,code,message))throw new ReaderError('CONTEXT_LIMIT','模型端拒绝了超出容量的上下文',400);
+    throw new ReaderError('MODEL_API_ERROR','模型网关拒绝了过大的请求体（HTTP 413）',413);
+   }
    if(isContextOverflow(response.status,code,message))throw new ReaderError('CONTEXT_LIMIT','模型端拒绝了超出容量的上下文',400);
    throw new ReaderError('MODEL_API_ERROR','模型 API 拒绝请求（HTTP '+response.status+'）',502,response.status>=500);
   }

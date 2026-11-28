@@ -12,7 +12,24 @@ export async function atomicWrite(workspaces:WorkspaceService,scope:RunScope,nam
   const requestedExtension=extname(name),stem=requestedExtension.toLowerCase()===extension.toLowerCase()?basename(name,requestedExtension):name;
   for(let attempt=0;attempt<100;attempt++){
    signal.throwIfAborted();const relativePath=directory+'/'+stem+(attempt?' ('+attempt+')':'')+extension,path=await workspaces.resolvePath(scope.workspaceId,relativePath,'create');
-   try{await link(temporary,path);published=path;signal.throwIfAborted();return{relativePath,rollback:()=>unlink(path)};}catch(error){if((error as NodeJS.ErrnoException).code==='EEXIST')continue;throw error;}
+   try{await link(temporary,path);published=path;signal.throwIfAborted();return{relativePath,rollback:()=>unlink(path)};}catch(error){
+    const code=(error as NodeJS.ErrnoException).code;
+    if(code==='EEXIST')continue;
+    if(code==='EXDEV'||code==='ENOTSUP'||code==='EPERM'||code==='EINVAL'){
+     try{
+      const target=await open(path,'wx',0o600);
+      published=path;
+      try{await target.writeFile(bytes,{signal});await target.sync();}
+      finally{await target.close();}
+      signal.throwIfAborted();
+      return{relativePath,rollback:()=>unlink(path)};
+     }catch(fallbackError){
+      if((fallbackError as NodeJS.ErrnoException).code==='EEXIST')continue;
+      throw fallbackError;
+     }
+    }
+    throw error;
+   }
   }
   throw new ReaderError('ARTIFACT_NAME_LIMIT','同名输出过多，请更换名称');
  }catch(error){if(published)await unlink(published).catch(()=>{});throw error;}finally{await unlink(temporary).catch(()=>{});}

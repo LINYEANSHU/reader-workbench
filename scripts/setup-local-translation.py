@@ -29,9 +29,16 @@ def extract(archive, target):
                 raise ValueError('Unsafe archive path')
         package.extractall(target)
 
+def default_runtime_dir():
+    config_dir = os.environ.get('READER_CONFIG_DIR', '').strip()
+    if config_dir:
+        return str(pathlib.Path(config_dir) / 'translation')
+    appdata = os.environ.get('APPDATA', '').strip() or str(pathlib.Path.home() / 'AppData' / 'Roaming')
+    return str(pathlib.Path(appdata) / 'reader-workbench' / 'Config' / 'translation')
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--runtime', default=str(pathlib.Path(__file__).resolve().parents[1] / '.reader-runtime' / 'translation'))
+    parser.add_argument('--runtime', default=default_runtime_dir())
     parser.add_argument('--repair', action='store_true', help='Preserve the old runtime as a backup and install a fresh one')
     args = parser.parse_args()
     if sys.platform != 'win32' or sys.version_info[:2] != (3, 12):

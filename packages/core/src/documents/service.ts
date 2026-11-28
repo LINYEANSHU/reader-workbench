@@ -1,5 +1,5 @@
 import {readFile,writeFile,realpath,lstat} from 'node:fs/promises';
-import {join,basename,dirname,extname,resolve} from 'node:path';
+import {join,basename,dirname,extname,resolve,relative as pathRelative,isAbsolute} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {memorySearchScore} from '../../../contracts/src/document-memory.js';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -15,6 +15,7 @@ import {markdownAdapter} from './markdown.js';import {textAdapter} from './text.
 import {officeAdapter} from './office.js';import {imageAdapter} from './image.js';import {binaryAdapter} from './binary.js';
 import {isWithin} from '../workspaces/path-guard.js';
 import {markdownResources} from './markdown-resources.js';import {resourceUri} from '../../../contracts/src/resource-uri.js';import {KeyedQueue} from '../runs/queue.js';
+import {isSensitiveWorkspaceFile,isWorkspacePathIgnored} from '../knowledge/discovery.js';
 type SavedDocument=StoredDocument;
 export class DocumentService {
  onParsed?:(ref:DocumentRef)=>void;
@@ -31,6 +32,24 @@ export class DocumentService {
   }});
  }
  private key(ref:DocumentRef){return ref.documentId+':'+ref.version;}
+ private async toStoredPath(workspaceId:WorkspaceId,filePath:string):Promise<string>{
+  const internal=await this.workspaces.internalDirectory(workspaceId),resolved=resolve(filePath);
+  return isWithin(internal,resolved)?pathRelative(internal,resolved).replaceAll('\\','/'):resolved;
+ }
+ private async resolveStoredPath(workspaceId:WorkspaceId,storedPath:string):Promise<string>{
+  if(isAbsolute(storedPath))return resolve(storedPath);
+  const internal=await this.workspaces.internalDirectory(workspaceId);
+  return resolve(internal,storedPath);
+ }
+ private async relativizeParsed(workspaceId:WorkspaceId,parsed:ParsedDocument):Promise<ParsedDocument>{
+  const pdfPath=parsed.pdfPath?await this.toStoredPath(workspaceId,parsed.pdfPath):undefined;
+  const pages=await Promise.all(parsed.pages.map(async page=>page.imagePath?{...page,imagePath:await this.toStoredPath(workspaceId,page.imagePath)}:page));
+  return {...parsed,pages,...(pdfPath!==undefined?{pdfPath}:{})};
+ }
+ private async assertDocumentAllowed(workspaceId:WorkspaceId,relativePath:string):Promise<void>{
+  const workspace=await this.workspaces.get(workspaceId);
+  if(isSensitiveWorkspaceFile(relativePath)||await isWorkspacePathIgnored(workspace.root,relativePath,false))throw new ReaderError('PATH_OUTSIDE_WORKSPACE','不能访问敏感文件或被 .readerignore 排除的路径',403);
+ }
  private async saved(ref:DocumentRef,withParsed=true):Promise<SavedDocument>{
   const store=(await this.workspaces.storeFor(ref.workspaceId)).documents,saved=withParsed?await store.get(ref):await store.meta(ref);
   if(!saved||saved.record.workspaceId!==ref.workspaceId)throw new ReaderError('DOCUMENT_UNAVAILABLE','此工作区中不存在该文档版本',404);return saved;
@@ -41,9 +60,16 @@ export class DocumentService {
  private parsedCache=new Map<string,{store:object;generation:number;parsed:ParsedDocument}>();private static readonly PARSED_CACHE_SIZE=8;
  private cacheKey(ref:DocumentRef){return ref.workspaceId+'/'+this.key(ref);}
  async open(workspaceId:WorkspaceId,relativePath:string,signal:AbortSignal):Promise<DocumentRecord>{
+  await this.assertDocumentAllowed(workspaceId,relativePath);
   const input=await snapshot(this.workspaces,workspaceId,relativePath,signal);const store=await this.workspaces.storeFor(workspaceId);
   const previous=await store.documents.get(input),old=previous?.record.workspaceId===workspaceId?previous:null;
-  if(old&&old.record.workspaceId===workspaceId&&old.record.parseState==='ready'){this.onParsed?.(input);return this.get(input);}
+  if(old&&old.record.workspaceId===workspaceId&&old.record.parseState==='ready'){
+   if(old.record.mime==='text/markdown'&&old.resourceVersion===1){
+    const refreshed=await this.snapshotResources(input.workspaceId,relativePath,input.cacheDir,old.parsed?.pages[0]?.text??'',signal,{},true);
+    if(JSON.stringify(refreshed)!==JSON.stringify(old.resources??{})){old.resources=refreshed;await store.documents.save(old);}
+   }
+   this.onParsed?.(input);return this.get(input);
+  }
   if(old&&['queued','converting','indexing'].includes(old.record.parseState)){
    const job=await this.jobs.get(workspaceId,old.record.processingRunId);
    if(['queued','running'].includes(job.status))return old.record;
@@ -53,7 +79,7 @@ export class DocumentService {
   const {path:_path,cacheDir:_cacheDir,extension:_extension,...publicRecord}=record as DocumentRecord&{path?:string;cacheDir?:string;extension?:string};
   const viewerIds=this.registry.list(workspaceId,'viewer').sort(id=>id.startsWith('core.')?1:-1);
   publicRecord.viewer=this.registry.get(workspaceId,'viewer',viewerIds[0]!).describe(publicRecord);
-  const saved:SavedDocument={record:publicRecord,path:input.path,cacheDir:input.cacheDir};
+  const saved:SavedDocument={record:publicRecord,path:await this.toStoredPath(workspaceId,input.path),cacheDir:await this.toStoredPath(workspaceId,input.cacheDir)};
   publicRecord.processingRunId=await this.jobs.enqueue(workspaceId,input.documentId,async jobSignal=>{
    this.parsedCache.delete(this.cacheKey(input));
    const office=['.doc','.docx','.ppt','.pptx'].includes(input.extension);
@@ -63,7 +89,8 @@ export class DocumentService {
    if(!adapterId)throw new ReaderError('DOCUMENT_ADAPTER_UNAVAILABLE','没有可用解析器');
    const lease=this.registry.acquire(workspaceId,'document',adapterId);
    try{
-    saved.parsed=await lease.value.parse(input,jobSignal);jobSignal.throwIfAborted();
+    const parsed=await lease.value.parse(input,jobSignal);jobSignal.throwIfAborted();
+    saved.parsed=await this.relativizeParsed(workspaceId,parsed);
     publicRecord.pageCount=saved.parsed.pages.length;publicRecord.warnings=saved.parsed.warnings;
     if(input.mime==='text/markdown'){saved.resources=await this.snapshotResources(input.workspaceId,relativePath,input.cacheDir,saved.parsed.pages[0]?.text??'',jobSignal);saved.resourceVersion=1;}
     await new DocumentIndex(store).replace(input,saved.parsed.blocks);publicRecord.parseState='ready';
@@ -72,16 +99,24 @@ export class DocumentService {
   },signal);
   await store.documents.save(saved);this.workspaces.onLifecycle?.({workspaceId,kind:'document.opened',data:{documentId:input.documentId,version:input.version}});return structuredClone(publicRecord);
  }
- private async snapshotResources(workspaceId:WorkspaceId,relativePath:string,cacheDir:string,text:string,signal:AbortSignal,previous:SavedDocument['resources']={}){
-  const resources:Record<string,{path:string;mime:string}>=Object.fromEntries(Object.entries(previous).map(([name,resource])=>[resourceUri(name),resource]));
+ private async snapshotResources(workspaceId:WorkspaceId,relativePath:string,cacheDir:string,text:string,signal:AbortSignal,previous:SavedDocument['resources']={},refresh=false){
+  const workspace=await this.workspaces.get(workspaceId);
+  const resources:Record<string,{path:string;mime:string}>=refresh?{}:Object.fromEntries(Object.entries(previous).map(([name,resource])=>[resourceUri(name),resource]));
   for(const name of markdownResources(text)){
-   if(resources[name]||/^[a-z][a-z0-9+.-]*:/i.test(name)||name.startsWith('/'))continue;
-   try{const relative=join(dirname(relativePath),decodeURIComponent(name));const path=await this.workspaces.resolvePath(workspaceId,relative,'read');
+   if(!refresh&&resources[name])continue;
+   const cleanName=name.replace(/[?#].*$/,'');
+   if(!cleanName||/^[a-z][a-z0-9+.-]*:/i.test(cleanName)||cleanName.startsWith('/'))continue;
+   try{
+    const relative=join(dirname(relativePath),decodeURIComponent(cleanName));
+    const path=await this.workspaces.resolvePath(workspaceId,relative,'read');
+    const workspaceRelative=pathRelative(workspace.root,path).replaceAll('\\','/');
+    if(isSensitiveWorkspaceFile(workspaceRelative)||await isWorkspacePathIgnored(workspace.root,workspaceRelative,false))continue;
     const mime=mimeFor(path);if(!['image/png','image/jpeg','image/webp'].includes(mime))continue;
     const bytes=await readFile(path,{signal});if(bytes.length>12*1024*1024)continue;
     const hash=createHash('sha256').update(bytes).digest('hex');const destination=join(cacheDir,'asset-'+hash+extname(path));await writeFile(destination,bytes,{flag:'wx'}).catch(error=>{if(error.code!=='EEXIST')throw error;});
-    resources[name]={path:destination,mime};
-   }catch{}}
+    resources[name]={path:await this.toStoredPath(workspaceId,destination),mime};
+   }catch{}
+  }
   return resources;
  }
  async import(workspaceId:WorkspaceId,name:string,bytes:Uint8Array,signal:AbortSignal):Promise<DocumentRecord>{
@@ -147,9 +182,12 @@ export class DocumentService {
  async search(ref:DocumentRef,query:string,limit:number,pages?:readonly number[]):Promise<SearchHit[]>{const parsed=await this.parsed(ref);if(!query.trim()||query.length>1000)return [];const maximum=Math.max(1,Math.min(limit||20,100));if(pages){const allowed=new Set(pages),blocks=new Set(parsed.pages.filter(page=>allowed.has(page.page)).flatMap(page=>page.anchors.flatMap(anchor=>anchor.location.kind==='block'?[anchor.location.blockId]:[])));return parsed.blocks.filter(block=>block.anchor.location.kind==='page'?allowed.has(block.anchor.location.page):blocks.has(block.id)).map(block=>({text:block.text,anchor:block.anchor,score:memorySearchScore(block.text,query)})).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score).slice(0,maximum);}return new DocumentIndex(await this.workspaces.storeFor(ref.workspaceId)).search(ref,query,maximum);}
  async list(workspaceId:WorkspaceId):Promise<DocumentRecord[]>{return(await(await this.workspaces.storeFor(workspaceId)).documents.list()).map(saved=>saved.record);}
  async authorizedFile(ref:DocumentRef,path:string):Promise<string>{
-  await this.saved(ref);const directory=await safeCacheDirectory(this.workspaces,ref.workspaceId,['cache',ref.documentId,ref.version]);
-  if(typeof path!=='string'||!isWithin(directory,resolve(path)))throw new ReaderError('PATH_OUTSIDE_WORKSPACE','缓存文件不能越过该文档版本',403);
-  const actual=await realpath(path);if(!isWithin(directory,actual)||actual!==resolve(path))throw new ReaderError('PATH_OUTSIDE_WORKSPACE','缓存文件不能越过该文档版本',403);
+  await this.saved(ref);
+  if(typeof path!=='string'||!path)throw new ReaderError('PATH_OUTSIDE_WORKSPACE','缓存文件不能越过该文档版本',403);
+  const directory=await safeCacheDirectory(this.workspaces,ref.workspaceId,['cache',ref.documentId,ref.version]);
+  const candidate=await this.resolveStoredPath(ref.workspaceId,path);
+  if(!isWithin(directory,candidate))throw new ReaderError('PATH_OUTSIDE_WORKSPACE','缓存文件不能越过该文档版本',403);
+  const actual=await realpath(candidate);if(!isWithin(directory,actual)||actual!==candidate)throw new ReaderError('PATH_OUTSIDE_WORKSPACE','缓存文件不能越过该文档版本',403);
   return actual;
  }
  async content(ref:DocumentRef,preview=false):Promise<{path:string;mime:string}>{
@@ -158,6 +196,13 @@ export class DocumentService {
   const path=preview?saved.parsed?.pdfPath??saved.path:saved.path;
   return {path:await this.authorizedFile(ref,path),mime:preview&&saved.parsed?.pdfPath?'application/pdf':saved.record.mime};
  }
- async resource(ref:DocumentRef,name:string){await this.get(ref);const resource=(await this.saved(ref)).resources?.[resourceUri(name)];if(!resource)throw new ReaderError('RESOURCE_UNAVAILABLE','引用资源不存在或未授权',404);return {...resource,path:await this.authorizedFile(ref,resource.path)};}
+ async resource(ref:DocumentRef,name:string){
+  await this.get(ref);
+  const savedResources=(await this.saved(ref)).resources;
+  const key=resourceUri(name),stripped=resourceUri(name.replace(/[?#].*$/,''));
+  const resource=savedResources?.[key]??(stripped!==key?savedResources?.[stripped]:undefined);
+  if(!resource)throw new ReaderError('RESOURCE_UNAVAILABLE','引用资源不存在或未授权',404);
+  return {...resource,path:await this.authorizedFile(ref,resource.path)};
+ }
  async close(){await this.jobs.close();closePdfRenderCache();}
 }

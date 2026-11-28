@@ -7,7 +7,7 @@ import { ReaderError,publicError } from '../../../packages/contracts/src/errors.
 import { writePrivateJson } from '../../../packages/core/src/runtime/secure-file.js';
 import {UiPreferencesService} from '../../../packages/core/src/runtime/ui-preferences.js';
 import {attachContextLimitStore} from '../../../packages/core/src/models/context-window.js';
-import { doctor } from '../../../packages/core/src/runtime/doctor.js';
+import { doctor,redactHomePath } from '../../../packages/core/src/runtime/doctor.js';
 import { Authentication } from './auth.js';
 import {WorkspaceService} from '../../../packages/core/src/workspaces/service.js';
 import {workspaceRoutes} from './routes/workspaces.js';
@@ -58,13 +58,13 @@ export async function startServer(config:RuntimeConfig){
   const preferences=new UiPreferencesService(config.configDir);
   // Provider input limits learned from earlier overflow rejections (see effectiveContextWindow).
   await attachContextLimitStore(config.configDir);
-  app.get('/api/v1/settings/preferences',()=>preferences.get());
-  app.put('/api/v1/settings/preferences',request=>preferences.save(request.body));
+  app.get('/api/v1/settings/preferences',request=>{auth.actor(request);return preferences.get();});
+  app.put('/api/v1/settings/preferences',request=>{auth.actor(request);return preferences.save(request.body);});
   const capabilities=new CapabilityRegistry();
   const bundledTranslationRuntime=resolve(bundledPluginPath('document-translation'),'../../.reader-runtime/translation');
   const localTranslation={runtimeDirectory:process.env.READER_TRANSLATION_RUNTIME??(existsSync(bundledTranslationRuntime)?bundledTranslationRuntime:join(config.configDir,'translation')),workerPath:join(bundledPluginPath('document-translation'),'local-worker.py')};
   capabilities.register('*','model',LOCAL_TRANSLATION_PROVIDER_ID,createLocalTranslationProvider(localTranslation));
-  app.get('/api/v1/translation/local',()=>getLocalTranslationStatus(localTranslation));
+  app.get('/api/v1/translation/local',request=>{auth.actor(request);return getLocalTranslationStatus(localTranslation);});
   workspaces.attachCapabilities(capabilities);const lifecycle=new LifecycleDispatcher(capabilities,workspaces);workspaces.onLifecycle=event=>lifecycle.emit(event);
   const models=new ModelSettingsService(workspaces,capabilities);if(config.demo)capabilities.register('*','model','demo',demoProvider);
   const documents=new DocumentService(workspaces,capabilities);
@@ -89,16 +89,16 @@ export async function startServer(config:RuntimeConfig){
   const native=new NativeInteractions(capabilities,sessionRepository,attachments);plugins.onBeforeDisable=(id,owner)=>native.releaseOwner(id,owner);
   workspaces.onSelected=async id=>{await ensureBundledPlugins(plugins,id);await externalMcp.loadWorkspace(id);await models.listModelSettings(id);workspaceMemory.schedule(id);};
   pluginRoutes(app,{plugins,externalMcp,ui,native,runs,repository:sessionRepository,workspaces},auth);
-  workspaceRoutes(app,workspaces,auth);uiStateRoutes(app,workspaces);
-  documentRoutes(app,documents);
+  workspaceRoutes(app,workspaces,auth);uiStateRoutes(app,workspaces,auth);
+  documentRoutes(app,documents,workspaces,auth);
   documentMemoryRoutes(app,documentMemory,workspaces,auth);
   workspaceMemoryRoutes(app,workspaceMemory,workspaces,auth);
   documentProcessingRoutes(app,documentProcessing,auth);
-  sessionRoutes(app,sessions,auth);
-  runRoutes(app,runs,auth);
-  settingsRoutes(app,models,context.agentSettings);
-  artifactRoutes(app,artifacts,auth);
-  layoutRoutes(app,workspaces,capabilities);
+  sessionRoutes(app,sessions,workspaces,auth);
+  runRoutes(app,runs,workspaces,auth);
+  settingsRoutes(app,models,context.agentSettings,workspaces,auth);
+  artifactRoutes(app,artifacts,workspaces,auth);
+  layoutRoutes(app,workspaces,capabilities,auth);
   selectionRoutes(app,selections,auth);attachmentRoutes(app,attachments,auth);
   const services={workspaces,documents,sessions,runs,artifacts,plugins};await attachMcpHttp(app,services,auth);attachReaderOpenApi(app,services,auth);
   app.addHook('preClose',async()=>{native.close();await speech.close();await nativeSpeech.dispose();await runs.close();await workspaceMemory.close();await documentMemory.close();await documentProcessing.close();await artifacts.close();await documents.close();await lifecycle.close();await externalMcp.close();await plugins.close();});
@@ -109,8 +109,16 @@ export async function startServer(config:RuntimeConfig){
     reply.code(status).send({error:exposed});
   });
   app.get('/health',async()=>({status:'ok'}));
-  app.get('/api/v1/config',async()=>({host:config.host,port:Number(new URL(auth.url).port),demo:config.demo,workspace:config.workspace??null}));
-  app.get('/api/v1/doctor',async()=>doctor(config));
+  app.get('/api/v1/config',async request=>{auth.actor(request);return {host:config.host,port:Number(new URL(auth.url).port),demo:config.demo,workspace:config.workspace??null};});
+  app.get('/api/v1/doctor',async request=>{
+    auth.actor(request);
+    const report=await doctor(config);
+    return {
+      ...report,
+      libreOffice:{...report.libreOffice,...(report.libreOffice.path?{path:redactHomePath(report.libreOffice.path)}:{})},
+      speech:{...report.speech,cacheDirectory:redactHomePath(report.speech.cacheDirectory)}
+    };
+  });
   if(!await serveWeb(app))app.get('/',async(_request,reply)=>{
     const nonce=randomBytes(16).toString('base64');
     reply.header('content-security-policy',"default-src 'self'; script-src 'nonce-"+nonce+"'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'");

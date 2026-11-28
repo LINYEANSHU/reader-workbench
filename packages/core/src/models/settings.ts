@@ -4,7 +4,7 @@ import {modelUsageScope} from './usage-scope.js';import {inputOnlyCapabilities,M
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';import {LocalSettings} from '../runtime/local-settings.js';
 import type {WorkspaceService} from '../workspaces/service.js';import type {CapabilityRegistry} from '../plugins/registry.js';
-import {CredentialStore} from '../runtime/credentials.js';import {OpenAICompatibleProvider,completionUrl} from './openai-compatible.js';import {KeyedQueue} from '../runs/queue.js';import {ReaderError} from '../../../contracts/src/errors.js';
+import {CredentialStore} from '../runtime/credentials.js';import {OpenAICompatibleProvider,completionUrl,modelProviderIdentity} from './openai-compatible.js';import {clearLearnedContextLimit} from './context-window.js';import {KeyedQueue} from '../runs/queue.js';import {ReaderError} from '../../../contracts/src/errors.js';
 const imageLimitsSchema=z.object({maxImages:z.number().int().min(1).max(600),maxImageBytes:z.number().int().min(1).max(64*1024*1024),maxTotalImageBytes:z.number().int().min(1).max(200*1024*1024),maxRequestBytes:z.number().int().min(1024).max(256*1024*1024),imageTokens:z.number().int().min(1).max(32768)}).strict();
 export const modelSettingsSchema=z.object({id:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/),baseUrl:z.string().max(2000),model:z.string().min(1).max(200),credentialRef:z.string().max(128),autoDiscoverContext:z.boolean().optional(),capabilities:z.object({vision:z.boolean(),tools:z.boolean(),contextWindow:z.number().int().min(1024).max(4000000).default(MODEL_INPUT_TOKEN_LIMIT),maxOutputTokens:z.number().int().min(1).max(1000000).optional(),reasoningEfforts:z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,32}$/)).max(16).optional(),defaultReasoningEffort:z.string().max(32).optional()}),ocrToolId:z.string().max(100).optional(),reasoningFormat:z.enum(['openai','deepseek']).optional(),imageLimits:imageLimitsSchema.optional(),requestTimeoutMs:z.number().int().min(1000).max(3600000).optional()});
 export class ModelSettingsService{
@@ -86,6 +86,8 @@ export class ModelSettingsService{
    if(settings.credentialRef&&settings.credentialRef!==credentialRef)throw new ReaderError('INVALID_CREDENTIAL','凭据引用不属于此模型连接');
    settings.credentialRef=credentialRef;if(key!==undefined)await this.credentials.setSecret(credentialRef,key.trim());
    await this.settings.update(current=>current.some(model=>model.id===settings.id)?current.map(model=>model.id===settings.id?settings:model):[...current,settings]);
+   await clearLearnedContextLimit(modelProviderIdentity(settings),this.workspaces.configDir);
+   if(existing){try{await clearLearnedContextLimit(modelProviderIdentity(existing),this.workspaces.configDir);}catch{}}
    // Replace registrations in every opened workspace. Active leases retain their pinned provider.
    for(const name of this.loaded.keys())if(name.endsWith('/'+settings.id))this.register(name.slice(0,name.lastIndexOf('/')) as WorkspaceId,settings,key!==undefined);
    this.register(workspaceId,settings);return{...settings,hasKey:await this.credentials.hasSecret(credentialRef)};
@@ -98,6 +100,7 @@ export class ModelSettingsService{
    const current=await this.settings.get(),existing=current.find(model=>model.id===id);
    if(!existing)throw new ReaderError('MODEL_UNAVAILABLE','此工作区未保存该模型连接',404);
    await this.settings.update(list=>list.filter(model=>model.id!==id));
+   try{await clearLearnedContextLimit(modelProviderIdentity(existing),this.workspaces.configDir);}catch{}
    if(existing.credentialRef)await this.credentials.deleteSecret(existing.credentialRef).catch(()=>{});
    for(const name of [...this.loaded.keys()])if(name.endsWith('/'+id)){this.releases.get(name)?.();this.releases.delete(name);this.loaded.delete(name);}
    return{deleted:true};
@@ -107,7 +110,7 @@ export class ModelSettingsService{
   return this.queue.enqueue('settings',async()=>{
    const store=await this.workspaces.storeFor(workspaceId),legacy=store.listRecords<ModelSettings>('model-settings');
    const imported:Record<string,string>={};
-   if(legacy.length){
+   if(legacy.length&&this.workspaces.canMigrateLegacySettings(workspaceId)){
     await this.settings.update(async current=>{
      for(const entry of legacy){
       const valid=this.validate(entry);if(valid.credentialRef!=='model.'+workspaceId+'.'+valid.id)throw new ReaderError('INVALID_CREDENTIAL','旧模型凭据引用归属无效');

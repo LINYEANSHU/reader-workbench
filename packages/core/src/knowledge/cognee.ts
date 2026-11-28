@@ -23,7 +23,15 @@ export class CogneeEngine implements WorkspaceMemoryEngine {
             if (typeof value.pythonPath !== 'string' || !isAbsolute(value.pythonPath) || typeof value.modelCache !== 'string' || !isAbsolute(value.modelCache))
                 return null;
             await access(value.pythonPath);
-            await access(join(value.modelCache, 'ready.json'));
+            const ready = JSON.parse(await readFile(join(value.modelCache, 'ready.json'), 'utf8')) as {
+                embedding?: unknown;
+                embeddingModel?: unknown;
+                tokenizer?: unknown;
+            };
+            const embedding = typeof ready?.embedding === 'string' ? ready.embedding.trim() : typeof ready?.embeddingModel === 'string' ? ready.embeddingModel.trim() : '';
+            const tokenizer = typeof ready?.tokenizer === 'string' ? ready.tokenizer.trim() : '';
+            if (!embedding || !tokenizer)
+                return null;
             return value;
         }
         catch {
@@ -65,15 +73,36 @@ export class CogneeEngine implements WorkspaceMemoryEngine {
             return value;
         }catch(error){await nativeRoot.close();throw error;}
     }
-    private execute<T>(operation: () => Promise<T>, signal: AbortSignal) {
-        const task = this.queue.catch(() => { }).then(() => {
+    private execute<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
+        if (signal.aborted)
+            return Promise.reject(signal.reason);
+        const previous = this.queue.catch(() => { });
+        const waitTurn = new Promise<void>((resolve, reject) => {
+            let settled = false;
+            const onAbort = () => {
+                if (settled) return;
+                settled = true;
+                reject(signal.reason);
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+            void previous.then(() => {
+                if (settled) return;
+                settled = true;
+                signal.removeEventListener('abort', onAbort);
+                resolve();
+            });
+        });
+        const caller = waitTurn.then(() => {
             signal.throwIfAborted();
             if (this.closed)
                 throw new ReaderError('SERVER_CLOSING', '记忆组件正在退出');
             return operation();
         });
-        this.queue = task;
-        return task;
+        this.queue = previous.then(() => {
+            if (signal.aborted) return;
+            return caller.catch(() => { });
+        });
+        return caller;
     }
     async replace(id: WorkspaceId, items: WorkspaceMemoryItem[], signal: AbortSignal) { await this.execute(async () => { await (await this.worker(id, signal)).call('replace', { items: items.map(({ id, text }) => ({ id, text })) }, signal); }, signal); }
     async search(id: WorkspaceId, query: string, signal: AbortSignal) {

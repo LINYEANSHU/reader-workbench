@@ -1,9 +1,10 @@
 import {spawn,type ChildProcess} from 'node:child_process';
 import {ReaderError} from '../../../contracts/src/errors.js';
+import {system32Binary} from './secure-file.js';
 export interface ProcessResult {stdout:string;stderr:string;exitCode:number}
 export async function stopProcessTree(child:ChildProcess):Promise<void>{
  if(!child.pid||child.exitCode!==null||child.signalCode!==null)return;const closed=new Promise<void>(resolve=>child.once('close',()=>resolve()));
- if(process.platform==='win32'){const killer=spawn('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});await new Promise<void>(resolve=>{killer.once('error',()=>{child.kill();resolve();});killer.once('exit',code=>{if(code!==0)child.kill();resolve();});});}else{try{process.kill(-child.pid,'SIGKILL');}catch{child.kill('SIGKILL');}}await closed;
+ if(process.platform==='win32'){const killer=spawn(system32Binary('taskkill.exe'),['/PID',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});await new Promise<void>(resolve=>{killer.once('error',()=>{child.kill();resolve();});killer.once('exit',code=>{if(code!==0)child.kill();resolve();});});}else{try{process.kill(-child.pid,'SIGKILL');}catch{child.kill('SIGKILL');}}await closed;
 }
 export async function runProcess(command:string,args:string[],signal:AbortSignal,timeoutMs:number,input?:string,environment?:NodeJS.ProcessEnv):Promise<ProcessResult>{
   signal.throwIfAborted();

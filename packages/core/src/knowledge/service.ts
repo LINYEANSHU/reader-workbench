@@ -22,6 +22,7 @@ export class WorkspaceMemoryService {
     private closed = false;
     constructor(private workspaces: WorkspaceService, private documents: DocumentService, private engine: WorkspaceMemoryEngine) { this.settings = new LocalSettings(workspaces.configDir, 'workspace-memory-preferences', () => ({ enabled: true })); }
     private async saved(id: WorkspaceId) { return (await this.workspaces.storeFor(id)).getRecord<WorkspaceMemorySnapshot>('workspace-memory', 'snapshot'); }
+    private async outputDirectory(id: WorkspaceId) { return (await this.workspaces.storeFor(id)).getRecord<{ directory: string }>('settings', 'output')?.directory ?? 'outputs'; }
     async status(id: WorkspaceId): Promise<WorkspaceMemoryStatus> {
         const enabled = (await this.settings.get()).enabled, available = await this.engine.available();
         const previous = this.states.get(id) ?? (await this.saved(id))?.status;
@@ -54,7 +55,8 @@ export class WorkspaceMemoryService {
         const status: WorkspaceMemoryStatus = { ...current, state: 'indexing', error: undefined, skipped: [], discoveredFiles: 0, indexedFiles: 0, uniquePassages: 0, sourcePassages: 0 };
         this.states.set(id, status);
         try {
-            const discovery = await discoverWorkspace(this.workspaces, id, signal);
+            const outputDirectory = await this.outputDirectory(id);
+            const discovery = await discoverWorkspace(this.workspaces, id, signal, { outputDirectory });
             status.discoveredFiles = discovery.files.length;
             status.skipped = discovery.skipped;
             const unique = new Map<string, WorkspaceMemoryItem>(), plans = new DocumentMemoryStore(this.workspaces);
@@ -131,7 +133,7 @@ export class WorkspaceMemoryService {
             this.states.set(id, { ...state, state: 'failed', error: '记忆检索暂不可用，当前问题仍使用已选资料' });
             return [];
         }
-        const excluded = new Set(options.exclude?.map(ref => ref.documentId) ?? []), versions = new Map<string, string | null>(), result: WorkspaceMemoryHit[] = [], ranges = new Map<string, Set<number>>(), plans = new DocumentMemoryStore(this.workspaces);
+        const excluded = new Set(options.exclude?.map(ref => ref.documentId) ?? []), versions = new Map<string, string | null>(), result: WorkspaceMemoryHit[] = [], ranges = new Map<string, Set<number>>(), plans = new DocumentMemoryStore(this.workspaces), outputDirectory = await this.outputDirectory(id);
         let used = 0;
         for (const itemId of [...new Set(ids)].slice(0, 100)) {
             const item = saved.items.find(item => item.id === itemId);
@@ -144,7 +146,7 @@ export class WorkspaceMemoryService {
                     continue;
                 if (!versions.has(source.relativePath)) {
                     try {
-                        if (!await allowedWorkspaceSource(this.workspaces, id, source.relativePath, signal))
+                        if (!await allowedWorkspaceSource(this.workspaces, id, source.relativePath, signal, { outputDirectory }))
                             versions.set(source.relativePath, null);
                         else {
                             const path = await this.workspaces.resolvePath(id, source.relativePath, 'read');

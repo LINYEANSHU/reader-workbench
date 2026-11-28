@@ -10,10 +10,16 @@ export class AgentSettingsService{
  private settings:LocalSettings<AgentSettings|null>;
  constructor(private workspaces:WorkspaceService){this.settings=new LocalSettings(workspaces.configDir,'prompt-preferences',()=>null);}
  async get(workspaceId:WorkspaceId):Promise<AgentSettings>{
-  const store=await this.workspaces.storeFor(workspaceId),legacy=store.getRecord<AgentSettings>('agent-settings','preferences');
+  const store=await this.workspaces.storeFor(workspaceId),legacy=store.getRecord<unknown>('agent-settings','preferences');
   if(legacy){
-   await new LocalSettings<Record<string,AgentSettings>>(this.workspaces.configDir,'legacy-prompt-preferences',()=>({})).update(current=>({...current,[workspaceId]:legacy}));
-   await this.settings.update(current=>current??schema.parse(legacy));store.deleteRecord('agent-settings','preferences');
+   if(this.workspaces.canMigrateLegacySettings(workspaceId)){
+    const parsed=schema.safeParse(legacy);
+    if(parsed.success&&parsed.data.systemPrompt.trim()){
+     await new LocalSettings<Record<string,AgentSettings>>(this.workspaces.configDir,'legacy-prompt-preferences',()=>({})).update(current=>({...current,[workspaceId]:parsed.data}));
+     await this.settings.update(current=>current??parsed.data);
+    }
+   }
+   store.deleteRecord('agent-settings','preferences');
   }
   return await this.settings.get()??defaultAgentSettings();
  }

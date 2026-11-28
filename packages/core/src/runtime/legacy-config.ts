@@ -1,17 +1,23 @@
-import {lstat,readFile,unlink} from 'node:fs/promises';
+import {lstat,readFile,realpath,unlink} from 'node:fs/promises';
 import {join,resolve} from 'node:path';import {createHash} from 'node:crypto';
 import {writePrivateJson} from './secure-file.js';
 import {ReaderError} from '../../../contracts/src/errors.js';
 
+async function canonicalPath(path:string):Promise<string>{
+ let actual:string;
+ try{actual=await realpath(path);}
+ catch{actual=resolve(path);}
+ return process.platform==='win32'?actual.toLowerCase():actual;
+}
 async function readJson(path:string):Promise<unknown|undefined>{
  try{if((await lstat(path)).isSymbolicLink())throw new Error('Private configuration cannot be a symbolic link');return JSON.parse(await readFile(path,'utf8'));}
  catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return undefined;throw error;}
 }
 /** Move only known settings after writing a protected backup. Never reuse a stale connection token. */
 export async function migrateLegacyConfig(target:string,sources:string[]):Promise<void>{
+ const targetCanonical=await canonicalPath(target);
  for(const source of sources){
-  const canonical=(path:string)=>process.platform==='win32'?resolve(path).toLowerCase():resolve(path);
-  if(canonical(source)===canonical(target))continue;
+  if(await canonicalPath(source)===targetCanonical)continue;
   // A duplicate launch must not move the credential file out from under a live old daemon.
   let connection:{url?:string;token?:string;pid?:number}|undefined;
   try{connection=await readJson(join(source,'connection.json')) as typeof connection;}catch(error){if(!(error instanceof SyntaxError))throw error;}
@@ -44,7 +50,7 @@ export async function migrateLegacyConfig(target:string,sources:string[]):Promis
    if(await readJson(backup)===undefined)await writePrivateJson(backup,legacy);
    await writePrivateJson(destination,merged);
    if(JSON.stringify(await readJson(destination))!==JSON.stringify(merged))throw new Error('Private configuration migration could not be verified');
-   await unlink(path);
+   if(await canonicalPath(path)!==await canonicalPath(destination))await unlink(path);
   }
  }
 }

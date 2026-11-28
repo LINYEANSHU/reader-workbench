@@ -49,7 +49,9 @@ export const officeAdapter:DocumentAdapter={supports:(_mime,extension)=>['.doc',
       // The rendered profile also sees inherited layout/master and background visuals, absent from the slide XML.
       target.profile={...(target.profile??{textChars:0,garbledRatio:0,imageCoverage:0,pathOps:0,mathRatio:0}),textSufficient:slide.textSufficient&&target.profile?.textSufficient===true,formulaRegions:slide.textSufficient?target.profile?.formulaRegions:undefined};}
     // Notes are numbered by slide; hidden slides are not rendered, so later notes move to their visible page.
-    const notes=(await extractNotes(input.path)).map(note=>({...note,page:mapped?mapped.get(note.page)??0:note.page}));for(const note of notes){
+    let rawNotes:Awaited<ReturnType<typeof extractNotes>>=[];
+    try{rawNotes=await extractNotes(input.path);}catch{parsed.warnings.push('PPT 演讲者备注未能从原文件读取（可能格式异常或超出安全大小限制），已跳过备注。');}
+    const notes=rawNotes.map(note=>({...note,page:mapped?mapped.get(note.page)??0:note.page}));for(const note of notes){
     const page=parsed.pages.find(page=>page.page===note.page);
     if(page)parsed.blocks.push({id:'note-'+note.page,text:note.text,kind:'notes',anchor:{workspaceId:input.workspaceId,documentId:input.documentId,version:input.version,location:{kind:'page',page:note.page}}});
     else {

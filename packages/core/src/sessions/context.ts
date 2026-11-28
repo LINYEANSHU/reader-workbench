@@ -67,7 +67,7 @@ export class ContextBuilder{
   * Rolls older turns of a main session into its summary after an answer has been committed, so the next question
   * reuses it instead of compacting while the user waits. Returns undefined when the uncovered history is still small.
   */
- async backgroundSummary(workspaceId:WorkspaceId,sessionId:SessionId,providerId:string,model:ModelProvider,signal:AbortSignal):Promise<MemorySummary|undefined>{
+ async backgroundSummary(workspaceId:WorkspaceId,sessionId:SessionId,providerId:string,model:ModelProvider,signal:AbortSignal,locale:'zh-CN'|'en'='zh-CN'):Promise<MemorySummary|undefined>{
   return this.currentModel.run(model,async()=>{
    signal.throwIfAborted();const session=await this.repository.getSession(workspaceId,sessionId);if(session.kind!=='main')return undefined;
    const own=await this.repository.snapshot(workspaceId,sessionId),cost=(messages:ReadonlyArray<ModelMessage>)=>messageTokens(messages,model.imageLimits?.imageTokens??1024);
@@ -81,7 +81,8 @@ export class ContextBuilder{
    const tools=this.sessionTools(workspaceId,'main',false,model.capabilities).map(tool=>({type:'function' as const,function:{name:tool.name,description:tool.description,parameters:tool.inputSchema}}));
    const lease=this.memoryLease(workspaceId,providerId);
    try{
-    const summary=await lease.value.summarize(freeze(structuredClone(older)),Math.max(64,Math.min(SUMMARY_TARGET_BYTES,Math.floor(effectiveContextWindow(model)*0.3))),signal,freeze(structuredClone({system:{role:'system' as const,content:await this.instruction(workspaceId,'main')},tools,...(reusable?{previous:reusable}:{})})));
+    const summaryContext={system:{role:'system' as const,content:await this.instruction(workspaceId,'main',locale)},tools,locale,...(reusable?{previous:reusable}:{})};
+    const summary=await lease.value.summarize(freeze(structuredClone(older)),Math.max(64,Math.min(SUMMARY_TARGET_BYTES,Math.floor(effectiveContextWindow(model)*0.3))),signal,freeze(structuredClone(summaryContext)));
     const expected=new Set(older.map(turn=>turn.id));
     if(summary.turnIds.length!==expected.size||new Set(summary.turnIds).size!==expected.size||summary.turnIds.some(id=>!expected.has(id)))throw new ReaderError('MEMORY_SOURCE_INVALID','摘要没有对应完整来源范围');
     signal.throwIfAborted();return{text:summary.text,turnIds:[...summary.turnIds],revision:own.session.revision};
@@ -182,7 +183,7 @@ export class ContextBuilder{
     fixed.splice(fixed.length-1,0,{role:'user',content});documentBudget-=estimateTokens(content)+24;sourceRanges.push(hit.anchor);
    }
    if(record.viewer.kind==='fallback')fixed.splice(fixed.length-1,0,{role:'user',content:'文件 '+record.relativePath+' 的正文未解析，不能声称已读懂内容。'});
-   if((capability.vision||model.ocrToolId)&&readingMode(record)==='visual'&&['pdf','image'].includes(record.viewer.kind)){
+   if(!request.attachmentIds.length&&(capability.vision||model.ocrToolId)&&readingMode(record)==='visual'&&['pdf','image'].includes(record.viewer.kind)){
     for(const pageNumber of pages.slice(0,1)){
      if(images>=4)break;
      // A vision model gets the compact model image; an OCR tool keeps the original render.
@@ -223,23 +224,35 @@ export class ContextBuilder{
    }
   }
   // Reasoning (kept by older versions) is never resent or summarized; tool output of all but the latest turns is reduced to a note.
-  const history=[...(parent?.turns??[]),...own.turns].map((turn,index,all)=>contextHistoryTurn(turn,index>=all.length-RECENT_TOOL_RESULT_TURNS,capability.tools));const allHistory=history.flatMap(turn=>turn.messages);
+  // Keep main turns committed after a temporary checkpoint ordered after the temporary turns so history never inverts.
+  const orderedTurns=parent&&own.summary?.parentRevision!==undefined
+   ?[...parent.turns.filter(turn=>turn.revision<=own.summary!.parentRevision!),...own.turns,...parent.turns.filter(turn=>turn.revision>own.summary!.parentRevision!)]
+   :[...(parent?.turns??[]),...own.turns];
+  const history=orderedTurns.map((turn,index,all)=>contextHistoryTurn(turn,index>=all.length-RECENT_TOOL_RESULT_TURNS,capability.tools));const allHistory=history.flatMap(turn=>turn.messages);
   let historyMessages:ModelMessage[]=structuredClone(allHistory);let summaryCoverage:string[]=[];let memory:MemorySummary|undefined;
   const remaining=inputLimit-messageCost(fixed);
   const historyIds=new Set(history.map(turn=>turn.id)),saved=own.summary;
   const savedIds=saved?[...saved.parentTurnIds??[],...saved.turnIds]:[];
   const savedSet=new Set(savedIds);
-  const reusable=saved&&savedIds.length>0&&savedSet.size===savedIds.length&&savedIds.every(id=>historyIds.has(id))&&saved.revision<=own.session.revision;
-  if(reusable){
-   memory={...structuredClone(saved),revision:own.session.revision,...(parent?{parentRevision:mainRevision}:{})};summaryCoverage=savedIds;
-   historyMessages=[summaryMessage(saved),...structuredClone(history.filter(turn=>!savedSet.has(turn.id)).flatMap(turn=>turn.messages))];
+  const ownReusable=Boolean(saved&&savedIds.length>0&&savedSet.size===savedIds.length&&savedIds.every(id=>historyIds.has(id))&&saved.revision<=own.session.revision);
+  const parentSaved=!ownReusable&&parent?.summary?parent.summary:null;
+  const parentSavedIds=parentSaved?[...parentSaved.parentTurnIds??[],...parentSaved.turnIds]:[];
+  const parentSavedSet=new Set(parentSavedIds);
+  const parentReusable=Boolean(parentSaved&&parentSavedIds.length>0&&parentSavedSet.size===parentSavedIds.length&&parentSavedIds.every(id=>historyIds.has(id))&&parentSaved.revision<=parent!.session.revision);
+  const activeSummary:MemorySummary|undefined=ownReusable?saved!:parentReusable?{text:parentSaved!.text,turnIds:[],revision:own.session.revision,parentTurnIds:parentSavedIds,parentRevision:parentSaved!.revision}:undefined;
+  const activeIds=ownReusable?savedIds:parentReusable?parentSavedIds:[];
+  const activeSet=new Set(activeIds);
+  if(activeSummary){
+   if(ownReusable)memory={...structuredClone(saved!),revision:own.session.revision,...(parent?{parentRevision:saved!.parentRevision??mainRevision}:{})};
+   summaryCoverage=activeIds;
+   historyMessages=[summaryMessage(activeSummary,request.locale),...structuredClone(history.filter(turn=>!activeSet.has(turn.id)).flatMap(turn=>turn.messages))];
   }
   // Background compaction normally keeps history small; this bound applies when it could not run (e.g. rapid questions).
   const pressureLimit=Math.min(remaining,HISTORY_HARD_BYTES,Math.floor(contextWindow*0.8)-reservedOutputTokens-toolTokens-64-messageCost(fixed));
   if(history.length&&messageCost(historyMessages)>Math.max(0,pressureLimit)){
    await this.currentExecution.getStore()?.progress({completedPages:0,pageCount:0,label:'正在压缩上下文'});
    const kept:CommittedTurn[]=[];let used=0;
-   const previousCovered=new Set(reusable?savedIds:[]);
+   const previousCovered=new Set(activeSummary?activeIds:[]);
    for(const turn of [...history.filter(turn=>!previousCovered.has(turn.id))].reverse()){
     const cost=messageCost(turn.messages);if(used+cost>Math.min(remaining*0.6,contextWindow*0.16))break;kept.unshift(turn);used+=cost;
    }
@@ -249,19 +262,21 @@ export class ContextBuilder{
    try{
     // If no summary can be made (model error, invalid plugin result), the question is still answered: the earlier
     // checkpoint and the recent turns are sent, and the model is told where the rest of the history is.
-    const summary=await lease.value.summarize(freeze(structuredClone(older)),summaryBudget,signal,freeze(structuredClone({system:fixed[0],tools:tools.map(tool=>({type:'function' as const,function:{name:tool.name,description:tool.description,parameters:tool.inputSchema}})),...(reusable?{previous:saved}:{})})));
+    const summaryContext={system:fixed[0],tools:tools.map(tool=>({type:'function' as const,function:{name:tool.name,description:tool.description,parameters:tool.inputSchema}})),locale:request.locale,...(activeSummary?{previous:activeSummary}:{})};
+    const summary=await lease.value.summarize(freeze(structuredClone(older)),summaryBudget,signal,freeze(structuredClone(summaryContext)));
     const ids=new Set(older.map(turn=>turn.id));
     if(summary.turnIds.length!==ids.size||new Set(summary.turnIds).size!==ids.size||summary.turnIds.some(id=>!ids.has(id)))throw new ReaderError('MEMORY_SOURCE_INVALID','摘要没有对应完整来源范围');
     summaryCoverage=[...summary.turnIds];
     const ownIds=new Set(own.turns.map(turn=>turn.id));
     memory={text:summary.text,turnIds:summary.turnIds.filter(id=>ownIds.has(id)),revision:own.session.revision};
     if(parent){memory.parentTurnIds=summary.turnIds.filter(id=>!ownIds.has(id));memory.parentRevision=mainRevision;}
-    historyMessages=[summaryMessage(memory),...structuredClone(kept.flatMap(turn=>turn.messages))];
+    historyMessages=[summaryMessage(memory,request.locale),...structuredClone(kept.flatMap(turn=>turn.messages))];
    }catch(error){
     if(signal.aborted)throw error;
     const skipped=older.filter(turn=>!previousCovered.has(turn.id)).length;
-    memory=reusable?{...structuredClone(saved),revision:own.session.revision,...(parent?{parentRevision:mainRevision}:{})}:undefined;summaryCoverage=reusable?savedIds:[];
-    historyMessages=[...(reusable?[summaryMessage(saved)]:[]),{role:'user',content:'[较早的 '+skipped+' 轮对话本次未能压缩为摘要，未随本次发送；需要时用 search_history 或 read_history 查阅原始轮次]'},...structuredClone(kept.flatMap(turn=>turn.messages))];
+    memory=ownReusable?{...structuredClone(saved!),revision:own.session.revision,...(parent?{parentRevision:saved!.parentRevision??mainRevision}:{})}:undefined;summaryCoverage=activeSummary?activeIds:[];
+    const fallbackNote=request.locale==='en'?'['+skipped+' earlier turns could not be compacted into a summary and were omitted; use search_history or read_history to inspect original turns]':'[较早的 '+skipped+' 轮对话本次未能压缩为摘要，未随本次发送；需要时用 search_history 或 read_history 查阅原始轮次]';
+    historyMessages=[...(activeSummary?[summaryMessage(activeSummary,request.locale)]:[]),{role:'user',content:fallbackNote},...structuredClone(kept.flatMap(turn=>turn.messages))];
    }finally{lease.release();}
   }
   // Context identical across questions goes before the history, so system prompt, full document memory and earlier turns

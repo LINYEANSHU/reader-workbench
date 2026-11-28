@@ -1,4 +1,4 @@
-import {readFile} from 'node:fs/promises';import {createHash} from 'node:crypto';import {basename,extname} from 'node:path';
+import {access,readFile} from 'node:fs/promises';import {createHash} from 'node:crypto';import {basename,extname} from 'node:path';
 import {join} from 'node:path';
 import type {ArtifactInput,ArtifactRecord,ContentBlock} from '../../../contracts/src/artifacts.js';import type {RunScope,WorkspaceId,ArtifactId,SessionId} from '../../../contracts/src/ids.js';import type {SourceAnchor,DocumentRef} from '../../../contracts/src/documents.js';import type {ArtifactExporter} from '../../../sdk/src/capabilities.js';
 import type {WorkspaceService} from '../workspaces/service.js';import type {SessionRepository} from '../sessions/repository.js';import type {DocumentService} from '../documents/service.js';import {CapabilityRegistry} from '../plugins/registry.js';import {ReaderError} from '../../../contracts/src/errors.js';import {KeyedQueue} from '../runs/queue.js';
@@ -18,7 +18,7 @@ export class ArtifactService{
  async getOutputDirectory(workspaceId:WorkspaceId){return(await this.workspaces.storeFor(workspaceId)).getRecord<{directory:string}>('settings','output')?.directory??'outputs';}
  async setOutputDirectory(workspaceId:WorkspaceId,input:string){
   if(typeof input!=='string'||input.length>400)throw new ReaderError('PATH_OUTSIDE_WORKSPACE','输出目录无效',403);const directory=input.replaceAll('\\','/');
-  if(!directory||directory.split('/').some(segment=>!segment||segment==='.'||segment==='..'||/[\\:*?"<>|\u0000-\u001f]/.test(segment)||/[. ]$/.test(segment)))throw new ReaderError('PATH_OUTSIDE_WORKSPACE','请输入工作区内的相对输出目录',403);
+  if(!directory||directory.split('/').some(segment=>!segment||segment==='.'||segment==='..'||/[\\:*?"<>|\u0000-\u001f]/.test(segment)||/[. ]$/.test(segment)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment)))throw new ReaderError('PATH_OUTSIDE_WORKSPACE','请输入工作区内的相对输出目录',403);
   const workspace=await this.workspaces.get(workspaceId),path=await this.workspaces.resolvePath(workspaceId,directory,'create');if(path!==join(workspace.root,directory))throw new ReaderError('PATH_OUTSIDE_WORKSPACE','输出目录不能重定向',403);
   (await this.workspaces.storeFor(workspaceId)).putRecord('settings','output',{directory});return{directory};
  }
@@ -30,7 +30,19 @@ export class ArtifactService{
   const id=digest(Buffer.from(scope.workspaceId+'/'+scope.sessionId+'/'+scope.runId+'/'+identity)).slice(0,32) as ArtifactId;
   return this.queue.enqueue(scope.workspaceId+'/'+id,async()=>{
    signal.throwIfAborted();await this.repository.authorizeScope(scope);const store=await this.workspaces.storeFor(scope.workspaceId),previous=await store.artifacts.get(id);if(previous){await this.download(scope.workspaceId,id);return previous;}
-   if(store.getRecord('artifact-executions',id))throw new ReaderError('ARTIFACT_EXECUTION_UNCERTAIN','此前文件提交未确认完成，请检查输出目录后使用新的请求标识');
+   const uncertain=store.getRecord<{status?:string;runId?:string;relativePath?:string}>('artifact-executions',id);
+   if(uncertain){
+    let exists=true;
+    if(uncertain.relativePath){
+     try{const candidate=await this.workspaces.resolvePath(scope.workspaceId,uncertain.relativePath,'create');await access(candidate);}
+     catch(error){
+      const code=(error as {code?:string})?.code;
+      if(code==='ENOENT'||code==='FILE_UNAVAILABLE')exists=false;
+     }
+    }else if(uncertain.status==='started'){exists=false;}
+    if(!exists)store.deleteRecord('artifact-executions',id);
+    else throw new ReaderError('ARTIFACT_EXECUTION_UNCERTAIN','此前文件提交未确认完成，请检查输出目录后使用新的请求标识');
+   }
    const documents=new Map<string,DocumentRef>();for(const anchor of input.sourceAnchors){await this.validateAnchor(anchor,scope,signal);documents.set(anchor.documentId+':'+anchor.version,anchor);}
    const sourceIds=new Set<string>(),allIds:string[]=[];for(const ref of documents.values())for(const block of (await this.documents.parsed(ref)).blocks){sourceIds.add(block.id);allIds.push(block.id);}
    if(input.coverage?.sourceBlockIds.some(id=>!sourceIds.has(id)))throw new ReaderError('COVERAGE_INCOMPLETE','覆盖信息包含未引用的来源');
@@ -46,11 +58,12 @@ export class ArtifactService{
    store.putRecord('artifact-executions',id,{status:'started',runId:scope.runId});let rollback:(()=>Promise<void>)|undefined;
    try{
     const published=await atomicWrite(this.workspaces,scope,input.name,output.extension,output.bytes,signal);rollback=published.rollback;
+    store.putRecord('artifact-executions',id,{status:'published',runId:scope.runId,relativePath:published.relativePath});
     const path=await this.workspaces.resolvePath(scope.workspaceId,published.relativePath,'read'),sha256=digest(await readFile(path,{signal}));if(sha256!==digest(output.bytes))throw new ReaderError('ARTIFACT_HASH_FAILED','输出文件校验失败');
     signal.throwIfAborted();await this.repository.authorizeScope(scope);
     const record:ArtifactRecord={id,workspaceId:scope.workspaceId,sessionId:scope.sessionId,runId:scope.runId,relativePath:published.relativePath,mime:output.mime,sha256,sourceAnchors:input.sourceAnchors,coverage:input.coverage,warnings:output.warnings??[]};
-    await store.artifacts.save(record);return record;
-   }catch(error){if(rollback){try{await rollback();store.deleteRecord('artifact-executions',id);}catch{}}else store.deleteRecord('artifact-executions',id);throw error;}
+    await store.artifacts.save(record);store.deleteRecord('artifact-executions',id);return record;
+   }catch(error){if(rollback){try{await rollback();store.deleteRecord('artifact-executions',id);}catch(rollbackError){if((rollbackError as NodeJS.ErrnoException).code==='ENOENT')store.deleteRecord('artifact-executions',id);}}else store.deleteRecord('artifact-executions',id);throw error;}
   });
  }
  private async validateAnchor(anchor:SourceAnchor,scope:RunScope,signal:AbortSignal){

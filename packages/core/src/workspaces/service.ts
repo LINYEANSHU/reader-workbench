@@ -7,17 +7,19 @@ import type {UiState} from '../../../contracts/src/ui-state.js';
 import {ReaderError} from '../../../contracts/src/errors.js';
 import {writePrivateJson} from '../runtime/secure-file.js';
 import {SqliteWorkspaceStore} from '../storage/workspace-store.js';
-import {databaseWorkspaceId} from '../storage/identity.js';
+import {databaseWorkspaceId,databaseHasData,databaseHasNonTrustData} from '../storage/identity.js';
 import {isWithin,resolveScopedPath,isDisallowedFilesystemPath} from './path-guard.js';
 import {browseDirectories,browseDirectoryBrowser,directoryParent,directoryRoot} from './directory-browser.js';
+import {isSensitiveWorkspaceFile,isWorkspacePathIgnored} from '../knowledge/discovery.js';
 import type {CapabilityRegistry} from '../plugins/registry.js';import {StorageConsumer} from '../plugins/storage-consumer.js';import {ExecutionTrustStore} from '../plugins/trust.js';import type {LifecycleEvent} from '../../../contracts/src/runs.js';
-interface SavedWorkspace extends Workspace {callerId:string}
+interface SavedWorkspace extends Workspace {callerId:string;legacyMigration?:boolean}
 export class WorkspaceService {
   onSelected?: (id:WorkspaceId)=>Promise<void>;
   onLifecycle?: (event:LifecycleEvent)=>void;
   private capabilities?:CapabilityRegistry;private storage?:StorageConsumer;private wrapped=new Map<WorkspaceId,SqliteWorkspaceStore>();
   attachCapabilities(registry:CapabilityRegistry){this.capabilities=registry;this.storage=new StorageConsumer(registry);}
   private workspaces=new Map<WorkspaceId,SavedWorkspace>();private stores=new Map<WorkspaceId,SqliteWorkspaceStore>();private ready:Promise<void>;
+  private legacyMigrationAllowed=new Set<WorkspaceId>();
   private internals=new Map<WorkspaceId,string>();
   private opening=new Map<WorkspaceId,Promise<SqliteWorkspaceStore>>();
   private closing?:Promise<void>;
@@ -28,7 +30,8 @@ export class WorkspaceService {
   constructor(readonly configDir:string){this.configRoot=resolve(configDir);this.executionTrust=new ExecutionTrustStore(configDir);this.ready=this.load();}
   private async load(){await mkdir(this.configDir,{recursive:true,mode:0o700});this.configRoot=await realpath(this.configDir);
     try{const records=JSON.parse(await readFile(join(this.configDir,'workspaces.json'),'utf8')) as SavedWorkspace[];
-    for(const record of records)this.workspaces.set(record.id,record);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
+    for(const record of records){this.workspaces.set(record.id,record);if(record.legacyMigration!==false)this.legacyMigrationAllowed.add(record.id);}}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
+  canMigrateLegacySettings(id:WorkspaceId):boolean{return this.legacyMigrationAllowed.has(id);}
   async get(id:WorkspaceId):Promise<Workspace>{await this.ready;const record=this.workspaces.get(id);if(!record)throw new ReaderError('WORKSPACE_REQUIRED','请先选择工作区',409);return {id:record.id,root:record.root,name:record.name};}
   async select(root:string,actor:Actor):Promise<Workspace>{
     if(this.closing)throw new ReaderError('SERVER_CLOSING','服务正在退出',503);
@@ -39,8 +42,14 @@ export class WorkspaceService {
       catch{throw new ReaderError('WORKSPACE_UNAVAILABLE','工作区目录不存在或不可访问',404);}
       if(isWithin(this.configRoot,actual))throw new ReaderError('PATH_OUTSIDE_WORKSPACE','全局配置目录不能作为阅读工作区',403);
       const id=createHash('sha256').update(process.platform==='win32'?actual.toLowerCase():actual).digest('hex').slice(0,24) as WorkspaceId;
-      await this.ensureStorage(actual);
-      const workspace:SavedWorkspace={id,root:actual,name:basename(actual)||actual,callerId:actor.callerId};
+      const internal=await this.ensureStorage(actual);
+      const existing=this.workspaces.get(id);
+      let allowLegacy=this.legacyMigrationAllowed.has(id);
+      if(!existing){
+        if(!databaseHasData(join(internal,'state.sqlite'))){this.legacyMigrationAllowed.add(id);allowLegacy=true;}
+        else{this.legacyMigrationAllowed.delete(id);allowLegacy=false;}
+      }
+      const workspace:SavedWorkspace={id,root:actual,name:basename(actual)||actual,callerId:actor.callerId,legacyMigration:allowLegacy};
       this.workspaces.set(id,workspace);
       await writePrivateJson(join(this.configDir,'workspaces.json'),[...this.workspaces.values()]);
       await this.storeFor(id);
@@ -81,11 +90,18 @@ export class WorkspaceService {
   }
   private async openStore(id:WorkspaceId):Promise<SqliteWorkspaceStore>{
     const workspace=await this.get(id);let store=this.stores.get(id);
-    if(!store){let internal=await this.ensureStorage(workspace.root);const owner=databaseWorkspaceId(join(internal,'state.sqlite'));if(owner&&owner!==id)internal=await this.ensureStorage(workspace.root,['identities',id]);store=new SqliteWorkspaceStore(id,join(internal,'state.sqlite'));this.stores.set(id,store);this.internals.set(id,internal);}
+    if(!store){
+      let internal=await this.ensureStorage(workspace.root);
+      const dbFile=join(internal,'state.sqlite');
+      const owner=databaseWorkspaceId(dbFile);
+      if((owner&&owner!==id)||(!owner&&!this.canMigrateLegacySettings(id)&&databaseHasNonTrustData(dbFile)))internal=await this.ensureStorage(workspace.root,['identities',id]);
+      store=new SqliteWorkspaceStore(id,join(internal,'state.sqlite'));
+      this.stores.set(id,store);this.internals.set(id,internal);
+    }
     if(!this.storage)return store;let wrapped=this.wrapped.get(id);if(!wrapped){wrapped=this.storage.wrap(store,workspace.root);this.wrapped.set(id,wrapped);}return wrapped;
   }
   async internalDirectory(id:WorkspaceId):Promise<string>{await this.storeFor(id);return this.internals.get(id)!;}
-  async listRecent(actor:Actor):Promise<Workspace[]>{await this.ready;return [...this.workspaces.values()].filter(w=>w.callerId===actor.callerId).map(({callerId,...workspace})=>workspace);}
+  async listRecent(actor:Actor):Promise<Workspace[]>{await this.ready;return [...this.workspaces.values()].filter(w=>w.callerId===actor.callerId).map(({id,root,name})=>({id,root,name}));}
   async browseDirectories(input:string,actor:Actor,workspaceId?:WorkspaceId):Promise<DirectoryEntry[]>{if(workspaceId){if(!(await this.listRecent(actor)).some(workspace=>workspace.id===workspaceId))throw new ReaderError('WORKSPACE_DENIED','工作区不属于此调用者',403);const id=this.capabilities?.list(workspaceId,'workspace').at(-1);if(id){const lease=this.capabilities!.acquire(workspaceId,'workspace',id);try{const result=await lease.value.browse(input,structuredClone(actor));if(!Array.isArray(result)||result.length>2000||result.some(entry=>typeof entry.name!=='string'||typeof entry.path!=='string'))throw new ReaderError('WORKSPACE_PROVIDER_INVALID','工作区扩展返回的目录无效');return result;}finally{lease.release();}}}return browseDirectories(input);}
   async browseDirectoryBrowser(input:string,actor:Actor,workspaceId?:WorkspaceId):Promise<DirectoryBrowser>{
     if(workspaceId){
@@ -102,12 +118,20 @@ export class WorkspaceService {
     return resolveScopedPath((await this.get(id)).root,input,mode,[this.configRoot]);
   }
   async listFiles(id:WorkspaceId,input=''):Promise<FileEntry[]>{
+    const workspace=await this.get(id);
+    const normalizedInput=input.replaceAll('\\','/').replace(/\/{2,}/g,'/').replace(/^(?:\.\/)+/,'').replace(/^\/+|\/+$/g,'');
+    if(normalizedInput&&await isWorkspacePathIgnored(workspace.root,normalizedInput,true))throw new ReaderError('PATH_OUTSIDE_WORKSPACE','该目录受保护或已被 .readerignore 排除',403);
     const directory=await this.resolvePath(id,input,'read');const entries=await readdir(directory,{withFileTypes:true});const results:FileEntry[]=[];
     for(const entry of entries){
-      if(entry.name==='.reader-workbench'||entry.name==='.git'||entry.name==='node_modules')continue;
-      const relativePath=input?input.replace(/[\\/]$/,'')+'/'+entry.name:entry.name;
-      try{const file=await this.resolvePath(id,relativePath,'read');const info=await stat(file);
-        results.push({name:entry.name,relativePath,kind:info.isDirectory()?'directory':'file',size:info.size});}catch{}
+      const lower=entry.name.toLowerCase();
+      if(lower==='.reader-workbench'||lower==='.git'||lower==='node_modules')continue;
+      const relativePath=normalizedInput?normalizedInput+'/'+entry.name:entry.name;
+      if(isSensitiveWorkspaceFile(relativePath))continue;
+      try{
+        const file=await this.resolvePath(id,relativePath,'read');const info=await stat(file);
+        if(await isWorkspacePathIgnored(workspace.root,relativePath,info.isDirectory()))continue;
+        results.push({name:entry.name,relativePath,kind:info.isDirectory()?'directory':'file',size:info.size});
+      }catch{}
     }
     return results.sort((a,b)=>(a.kind==='directory'?0:1)-(b.kind==='directory'?0:1)||a.name.localeCompare(b.name));
   }
