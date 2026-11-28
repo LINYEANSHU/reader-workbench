@@ -4,10 +4,10 @@
 
 Read a paper, ask a question and check the source side by side in a browser on Windows. Use the main chat to work through a section, then select an equation or capture a figure for a separate follow-up. A source link takes you back to the page, passage or image region behind the answer.
 
-<a href="assets/readme/workbench.en.png"><picture>
+<picture>
   <source media="(max-width: 600px)" srcset="assets/readme/source-detail.en.png">
   <img src="assets/readme/reading-panes.en.png" width="100%" alt="A paper, its main chat and a separate follow-up. The answer explaining evidence and interpretation links back to page 1.">
-</picture></a>
+</picture>
 
 *Captured in v0.5.1 using a sample document and fixed demo responses.* [View the full workbench](assets/readme/workbench.en.png)
 

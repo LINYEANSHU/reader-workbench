@@ -4,10 +4,10 @@
 
 一个在 Windows 浏览器里并排读原文、问 AI、核对出处的工作台。读论文时，可以在主对话里梳理整节，再选中一个公式或截下一张图单独追问。点回答里的来源，就能回到对应的页、段落或图片区域。
 
-<a href="assets/readme/workbench.zh-CN.png"><picture>
+<picture>
   <source media="(max-width: 600px)" srcset="assets/readme/source-detail.zh-CN.png">
   <img src="assets/readme/reading-panes.zh-CN.png" width="100%" alt="原文、主对话与独立追问并排。追问“证据与推断有什么区别？”的回答下方有返回第 1 页的来源按钮。">
-</picture></a>
+</picture>
 
 *v0.5.1 实机截图，自编示例文档和固定演示回答。* [查看完整工作台](assets/readme/workbench.zh-CN.png)
 
